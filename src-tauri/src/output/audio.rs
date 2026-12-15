@@ -54,14 +54,17 @@ impl Audio {
             let endpoint: Endpoints::IAudioEndpointVolume = self.devices
                 .GetDefaultAudioEndpoint(eRender, eMultimedia)?.Activate(CLSCTX_ALL, None)?;
             let current = (endpoint.GetMasterVolumeLevelScalar()? * 100.0).round() as i32;
-            let muted = endpoint.GetMute()?.as_bool();
-            let Some(next) = target(current, muted) else { return Ok(Outcome::Skipped) };
-            if next == current { return Ok(Outcome::Confirmed(current, muted)); }
+            let observed_mute = endpoint.GetMute().ok().map(|m| m.as_bool());
+            let Some(next) = target(current, observed_mute.unwrap_or(false)) else { return Ok(Outcome::Skipped) };
+            if next == current { return Ok(Outcome::Level { value: current, observed_mute }); }
             if !allowed() { return Ok(Outcome::Skipped); }
             endpoint.SetMasterVolumeLevelScalar(next as f32 / 100.0, std::ptr::null())?;
-            Ok(match (endpoint.GetMasterVolumeLevelScalar(), endpoint.GetMute()) {
-                (Ok(level), Ok(mute)) => Outcome::Confirmed((level * 100.0).round() as i32, mute.as_bool()),
-                _ => Outcome::Unverified,
+            // Mute is a separate observation. Its failure must not invalidate
+            // the reported level or turn a successful write into a retry.
+            let Ok(level) = endpoint.GetMasterVolumeLevelScalar() else { return Ok(Outcome::Unverified) };
+            Ok(Outcome::Level {
+                value: (level * 100.0).round() as i32,
+                observed_mute: endpoint.GetMute().ok().map(|m| m.as_bool()),
             })
         }
     }

@@ -54,7 +54,7 @@ pub struct Runtime {
     pub signals: Arc<Signals>,
     epoch: u64,
     last_report: Option<Instant>,
-    last_key: Option<Instant>,
+    last_key: Option<u32>,
     indicator: Option<(Instant, Indicator)>,
 }
 
@@ -99,9 +99,9 @@ impl Runtime {
             && matches!(self.gesture, Gesture::Tracking { active: true, .. })
     }
 
-    pub fn key(&mut self, escape: bool, now: Instant) {
+    pub fn key(&mut self, escape: bool, timestamp: u32) {
         if self.view.settings.typing_ms > 0 {
-            self.last_key = Some(now);
+            self.last_key = Some(timestamp);
         }
         if escape && self.gesture.edge().is_some() {
             self.cancel(true);
@@ -128,14 +128,14 @@ impl Runtime {
     }
 
     pub fn receive(&mut self, input: Result<Frame, &'static str>, now: Instant) -> bool {
-        self.receive_in_epoch(input, self.signals.epoch(), now)
+        self.receive_in_epoch(input, self.signals.epoch(), 0, now)
     }
 
-    pub fn receive_frame(&mut self, frame: Frame, epoch: u64, now: Instant) -> bool {
-        self.receive_in_epoch(Ok(frame), epoch, now)
+    pub fn receive_frame(&mut self, frame: Frame, epoch: u64, timestamp: u32, now: Instant) -> bool {
+        self.receive_in_epoch(Ok(frame), epoch, timestamp, now)
     }
 
-    fn receive_in_epoch(&mut self, input: Result<Frame, &'static str>, epoch: u64, now: Instant) -> bool {
+    fn receive_in_epoch(&mut self, input: Result<Frame, &'static str>, epoch: u64, timestamp: u32, now: Instant) -> bool {
         self.poll(now);
         if self.epoch != epoch || Signals::paused(self.epoch) { return false; }
         let frame = match input {
@@ -148,9 +148,9 @@ impl Runtime {
         };
         self.view.status = "Touchpad connected";
         self.last_report = (!frame.touches.is_empty()).then_some(now);
+        // Both times come from MSG.time. Delivery deadlines use processing time.
         if matches!(self.gesture, Gesture::Idle) && !frame.touches.is_empty() &&
-            self.last_key.is_some_and(|t| now.duration_since(t) <
-                Duration::from_millis(self.view.settings.typing_ms.into())) {
+            self.last_key.is_some_and(|t| timestamp.wrapping_sub(t) < u32::from(self.view.settings.typing_ms)) {
             self.gesture = Gesture::Ignored(Cancel::Typing);
         }
         let change = self.gesture.advance(&frame, self.view.settings);
@@ -204,7 +204,7 @@ impl Runtime {
             return;
         }
         let result = match outcome {
-            Outcome::Confirmed(level, muted) => Some((level, muted)),
+            Outcome::Level { value, observed_mute } => Some((value, observed_mute == Some(true))),
             _ => None,
         };
         if ticket.action == Action::Volume {

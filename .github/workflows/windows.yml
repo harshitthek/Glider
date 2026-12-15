@@ -3,6 +3,8 @@ name: Windows build
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -13,7 +15,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  checks:
+    name: Workflow, versions and frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Check release versions
+        run: python3 .github/check_versions.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+
   build:
+    needs: checks
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -28,35 +50,31 @@ jobs:
           node-version: 24
       - name: Install frontend dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Test the preview
-        run: npm test
       - name: Generate the application icon
         run: npm run tauri -- icon frontend/mark.svg
       - name: Select the Windows Rust toolchain
         run: rustup default stable-x86_64-pc-windows-msvc
-      - name: Resolve Rust dependencies on first build
-        if: hashFiles('src-tauri/Cargo.lock') == ''
-        run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
       - name: Build Glider
         run: npm run tauri -- build --no-bundle -- --locked
+      - name: Lint the Windows backend and tests
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --release --locked --all-targets --features tauri/custom-protocol -- -D clippy::correctness
       - name: Test the Windows backend
         run: cargo test --manifest-path src-tauri/Cargo.toml --release --locked --features tauri/custom-protocol
       - name: Assemble the portable app
+        if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path portable
           Copy-Item -LiteralPath src-tauri/target/release/glider.exe -Destination portable/Glider.exe
+          $expected = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $actual = (Get-Item portable/Glider.exe).VersionInfo.ProductVersion
+          if ($actual -cne $expected) { throw "Executable version $actual differs from $expected" }
           Copy-Item -LiteralPath THIRD-PARTY-NOTICES.txt, README.md -Destination portable/
           (Get-FileHash portable/Glider.exe -Algorithm SHA256).Hash | Set-Content portable/SHA256.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
         with:
           name: Glider-Windows-x64
           path: portable/
           if-no-files-found: error
-          retention-days: 14
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && hashFiles('src-tauri/Cargo.lock') != ''
-        with:
-          name: Rust-lockfile
-          path: src-tauri/Cargo.lock
           retention-days: 14

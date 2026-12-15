@@ -38,7 +38,11 @@ npm run build
 npm run dev
 ```
 
-The Windows workflow generates the icon, resolves Rust dependencies, builds a portable executable and runs Rust tests. It saves the resolved Cargo lockfile separately for review. On Windows with Rust MSVC and the Tauri prerequisites installed, run the native app with the following commands.
+Pull requests and pushes to main run workflow lint, version checks, frontend tests and a production web build before the Windows job. Windows builds from the committed Cargo lockfile, runs Clippy and executes the Rust tests. Pushes to main and manual runs also check the executable version and upload the portable ZIP.
+
+Dependabot checks npm, Cargo and GitHub Actions weekly. The dependency audit workflow runs on dependency changes, weekly and on demand. It checks the npm lockfile for high or critical advisories and the Cargo lockfile against RustSec. Review dependency pull requests before merging them.
+
+On Windows with Rust MSVC and the Tauri prerequisites installed, run the native app with the following commands.
 
 ```powershell
 npm run tauri -- icon frontend/mark.svg

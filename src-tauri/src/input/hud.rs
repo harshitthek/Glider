@@ -74,7 +74,16 @@ impl Hud {
             let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             if !GetMonitorInfoW(monitor, &mut info).as_bool() { return; }
             let area = info.rcWork;
-            let dpi = (GetDpiForWindow(active) as i32).max(96);
+            // Place our window on the destination monitor before measuring its
+            // DPI. The foreground process may be unaware of display scaling.
+            if self.dpi == 0 || MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST) != monitor {
+                if SetWindowPos(self.window, HWND_TOPMOST, area.left, area.top, 1, 1,
+                    SWP_NOACTIVATE | SWP_HIDEWINDOW).is_err() {
+                    self.shown = None;
+                    return;
+                }
+            }
+            let dpi = (GetDpiForWindow(self.window) as i32).max(96);
             let scale = |px: i32| px * dpi / 96;
             if self.dpi != dpi {
                 let font = CreateFontW(-scale(16), 0, 0, 0, FW_SEMIBOLD.0 as i32, 0, 0, 0,

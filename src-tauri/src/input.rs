@@ -61,6 +61,15 @@ impl Batch {
     fn finish(&mut self) -> Option<Frame> {
         (self.remaining == 0).then(|| std::mem::take(&mut self.frame))
     }
+
+    fn accept_tip(&mut self, flags: &[u16], verify_lift: bool) -> bool {
+        if !flags.contains(&TIP) { return false; }
+        if verify_lift || !flags.contains(&CONFIDENT) {
+            self.frame.blocked = true;
+            return false;
+        }
+        true
+    }
 }
 
 struct Device {
@@ -142,20 +151,19 @@ impl Device {
         let mut n = flags.len() as u32;
         let buttons = unsafe { HidP_GetUsages(HidP_Input, 9, 0, flags.as_mut_ptr(), &mut n, data, report) };
         batch.frame.blocked |= buttons == HIDP_STATUS_SUCCESS && n > 0;
+        // A count of zero with no batch may be an orphaned continuation.
+        // Check every slot for a tip before accepting it as a lift.
+        let verify_lift = batch.remaining == 0;
         for slot in &self.slots {
-            if batch.remaining == 0 { break; }
-            batch.remaining -= 1;
+            if !verify_lift && batch.remaining == 0 { break; }
+            if !verify_lift { batch.remaining -= 1; }
             n = flags.len() as u32;
             let status = unsafe {
                 HidP_GetUsages(HidP_Input, DIGITIZER, slot.link, flags.as_mut_ptr(), &mut n, data, report)
             };
             if status != HIDP_STATUS_SUCCESS { return None; }
             let used = flags.get(..n as usize)?;
-            if !used.contains(&TIP) { continue; }
-            if !used.contains(&CONFIDENT) {
-                batch.frame.blocked = true;
-                continue;
-            }
+            if !batch.accept_tip(used, verify_lift) { continue; }
             batch.frame.touches.push(Touch {
                 id: value(DIGITIZER, slot.link, CONTACT_ID, report)?,
                 x: position(value(1, slot.link, 0x30, report)?, slot.x)?,
@@ -166,14 +174,14 @@ impl Device {
     }
 }
 
-fn packet(param: isize, device: &mut Option<Device>, state: &Shared, wake: &SyncSender<()>, epoch: u64) -> Option<()> {
+fn packet(msg: &MSG, device: &mut Option<Device>, state: &Shared, wake: &SyncSender<()>, epoch: u64) -> Option<()> {
     // Read the header and HID byte counts separately. RAWINPUT's mouse union can be
     // larger than a valid short HID packet, so never cast the full packet to RAWINPUT.
     let mut storage = [0u64; 2048];
     let mut size = std::mem::size_of_val(&storage) as u32;
     let header_size = size_of::<RAWINPUTHEADER>();
     let got = unsafe {
-        GetRawInputData(HRAWINPUT(param as *mut _), RID_INPUT, Some(storage.as_mut_ptr().cast()),
+        GetRawInputData(HRAWINPUT(msg.lParam.0 as *mut _), RID_INPUT, Some(storage.as_mut_ptr().cast()),
                         &mut size, header_size as u32)
     };
     if got == u32::MAX || (got as usize) < header_size + 8 || got as usize > std::mem::size_of_val(&storage) {
@@ -185,7 +193,7 @@ fn packet(param: isize, device: &mut Option<Device>, state: &Shared, wake: &Sync
         if (got as usize) < header_size + size_of::<RAWKEYBOARD>() { return None; }
         let key = unsafe { storage.as_ptr().cast::<u8>().add(header_size).cast::<RAWKEYBOARD>().read() };
         if matches!(key.Message, WM_KEYDOWN | WM_SYSKEYDOWN) {
-            state.lock().unwrap().key(key.VKey == 0x1b, Instant::now());
+            state.lock().unwrap().key(key.VKey == 0x1b, msg.time);
         }
         return Some(());
     }
@@ -205,7 +213,7 @@ fn packet(param: isize, device: &mut Option<Device>, state: &Shared, wake: &Sync
     if length == 0 || count == 0 || count > (hid.len() - 8) / length { return None; }
     for report in hid[8..].chunks_exact_mut(length).take(count) {
         if let Some(frame) = pad.read(report)? {
-            if state.lock().unwrap().receive_frame(frame, epoch, Instant::now()) {
+            if state.lock().unwrap().receive_frame(frame, epoch, msg.time, Instant::now()) {
                 let _ = wake.try_send(());
             }
         } else if pad.batch.remaining > 0 {
@@ -255,6 +263,21 @@ fn keyboard(hwnd: HWND, enabled: bool) -> windows::core::Result<()> {
     unsafe { RegisterRawInputDevices(&[raw], size_of::<RAWINPUTDEVICE>() as u32) }
 }
 
+struct Listener {
+    hwnd: HWND,
+    registered: bool,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        unsafe {
+            if self.registered { let _ = WTSUnRegisterSessionNotification(self.hwnd); }
+            let _ = KillTimer(self.hwnd, 1);
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
 pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> {
     let signals = state.lock().unwrap().signals.clone();
     SIGNALS.with(|s| { let _ = s.set(signals.clone()); });
@@ -277,13 +300,15 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
         };
         // Session services can still be starting at sign-in. Pump messages
         // while waiting, and register no input until monitoring is active.
-        let mut registered = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok();
-        if registered {
+        let mut listener = Listener {
+            hwnd, registered: WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok(),
+        };
+        if listener.registered {
             RegisterRawInputDevices(&[target], size_of::<RAWINPUTDEVICE>() as u32)?;
         } else {
             state.lock().unwrap().view.status = "Waiting for Windows session services";
         }
-        if SetTimer(hwnd, 1, if registered { 50 } else { 1000 }, None) == 0 {
+        if SetTimer(hwnd, 1, if listener.registered { 50 } else { 1000 }, None) == 0 {
             return Err(windows::core::Error::from_win32());
         }
         let mut hud = hud::Hud::new().ok();
@@ -295,9 +320,9 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
         let mut epoch = signals.epoch();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
-            if !registered {
+            if !listener.registered {
                 if msg.message == WM_TIMER && WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok() {
-                    registered = true;
+                    listener.registered = true;
                     RegisterRawInputDevices(&[target], size_of::<RAWINPUTDEVICE>() as u32)?;
                     if SetTimer(hwnd, 1, 50, None) == 0 { return Err(windows::core::Error::from_win32()); }
                     state.lock().unwrap().view.status = "Waiting for touch";
@@ -314,7 +339,7 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
                 state.lock().unwrap().view.hold_available = false;
             }
             if msg.message == WM_INPUT && !Signals::paused(epoch) && signals.fresh(msg.time) {
-                if packet(msg.lParam.0, &mut device, &state, &wake, epoch).is_none() {
+                if packet(&msg, &mut device, &state, &wake, epoch).is_none() {
                     device = None;
                     state.lock().unwrap().receive(Err("Unreadable touchpad report"), Instant::now());
                 }
@@ -352,9 +377,6 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
         }
         drop(hook);
         if keys { let _ = keyboard(hwnd, false); }
-        if registered { let _ = WTSUnRegisterSessionNotification(hwnd); }
-        let _ = KillTimer(hwnd, 1);
-        let _ = DestroyWindow(hwnd);
     }
     Ok(())
 }
@@ -371,6 +393,19 @@ mod tests {
         assert_eq!(position(0, Some((0, 0))), None);
         assert_eq!(position(40, Some((0, 10))), None);
         assert_eq!(position(0, None), None);
+    }
+
+    #[test]
+    fn orphaned_tip_is_not_evidence_of_lift() {
+        let mut batch = Batch::default();
+        batch.begin(0).unwrap();
+        assert!(!batch.accept_tip(&[], true));
+        assert!(!batch.accept_tip(&[TIP, CONFIDENT], true));
+        assert!(batch.finish().unwrap().blocked);
+        batch.begin(0).unwrap();
+        assert!(!batch.accept_tip(&[CONFIDENT], true));
+        assert!(!batch.finish().unwrap().blocked);
+        assert!(batch.accept_tip(&[TIP, CONFIDENT], false));
     }
 
     #[test]

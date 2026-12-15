@@ -16,7 +16,7 @@ use windows::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Confirmed(i32, bool),
+    Level { value: i32, observed_mute: Option<bool> },
     Unverified,
     Skipped,
     Failed,
@@ -25,6 +25,7 @@ pub enum Outcome {
 pub struct Outputs {
     panel: Option<Wmi>,
     audio: Option<audio::Audio>,
+    refresh_audio: bool,
     signals: Arc<Signals>,
     epoch: u64,
 }
@@ -34,7 +35,7 @@ impl Outputs {
     pub fn new(signals: Arc<Signals>) -> Option<Self> {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()? };
         let audio = audio::Audio::connect(signals.clone()).ok();
-        Some(Self { panel: None, audio, epoch: signals.epoch(), signals })
+        Some(Self { panel: None, audio, refresh_audio: false, epoch: signals.epoch(), signals })
     }
 
     pub fn adjust(
@@ -44,13 +45,19 @@ impl Outputs {
         let epoch = self.signals.epoch();
         if epoch != self.epoch {
             self.panel = None;
-            self.audio = audio::Audio::connect(self.signals.clone()).ok();
+            self.refresh_audio = true;
             self.epoch = epoch;
         }
         let outcome = match action {
             Action::Volume => {
-                if self.audio.is_none() {
-                    self.audio = audio::Audio::connect(self.signals.clone()).ok();
+                if self.refresh_audio || self.audio.is_none() {
+                    // Keep the old subscription alive until its replacement is
+                    // listening, including while retrying a failed readback.
+                    let Ok(replacement) = audio::Audio::connect(self.signals.clone()) else {
+                        return Outcome::Failed;
+                    };
+                    self.audio = Some(replacement);
+                    self.refresh_audio = false;
                 }
                 self.audio.as_ref().and_then(|audio| audio.adjust(target, allowed).ok())
             }
@@ -64,7 +71,7 @@ impl Outputs {
         }.unwrap_or(Outcome::Failed);
         if matches!(outcome, Outcome::Failed | Outcome::Unverified) {
             match action {
-                Action::Volume => self.audio = None,
+                Action::Volume => self.refresh_audio = true,
                 Action::Brightness => self.panel = None,
                 Action::Off => {}
             }
@@ -145,10 +152,10 @@ impl Wmi {
         let current = self.read()?;
         if !(0..=100).contains(&current) { return Ok(Outcome::Failed); }
         let Some(next) = target(current, false) else { return Ok(Outcome::Skipped) };
-        if next == current { return Ok(Outcome::Confirmed(current, false)); }
+        if next == current { return Ok(Outcome::Level { value: current, observed_mute: None }); }
         if !self.write(next, allowed)? { return Ok(Outcome::Skipped); }
         Ok(match self.read() {
-            Ok(level @ 0..=100) => Outcome::Confirmed(level, false),
+            Ok(value @ 0..=100) => Outcome::Level { value, observed_mute: None },
             _ => Outcome::Unverified,
         })
     }
