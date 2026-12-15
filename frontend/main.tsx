@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { CircleAlert, Info, Power, X } from 'lucide-react'
-import { initial, type Settings, type Snapshot } from './model'
+import { CircleAlert, RotateCcw, X } from 'lucide-react'
+import { defaults, initial, sameSettings, type Settings, type Snapshot } from './model'
 import { Surface } from './surface'
-import { Controls } from './controls'
-import mark from './mark.svg'
+import { Channel, Controls } from './controls'
 import notices from '../THIRD-PARTY-NOTICES.txt?raw'
 import './style.css'
 
@@ -67,51 +66,63 @@ function App() {
 
   function update(settings: Settings) {
     if (!desktop) setView({ ...view, settings })
-    else setPending(settings)
+    else setPending(sameSettings(view.settings, settings) ? null : settings)
     setError('')
   }
   const problem = offline ? 'Cannot reach the desktop app.' : error || view.error
-  const status = !desktop ? 'Interactive demo' : offline ? 'Disconnected' : view.status
+  const status = !desktop ? 'Mouse demo' : offline ? 'Disconnected' : view.status
   const connected = desktop && !offline && view.status === 'Touchpad connected'
-  const detail = !desktop ? 'The browser demo only changes the meters here.' :
-    pending ? 'Apply your changes to update the gesture controls.' :
-    view.live ? 'Controls stay on while minimized. Close Glider to stop.' :
-    'Your system volume and brightness stay unchanged.'
+  const locked = busy || !ready || offline
+  const settings = pending ?? view.settings
+  const controls = { settings, update, locked }
+  const tip = !desktop ? 'Drag either strip to test it.' : view.live ?
+    'Swipes adjust Windows, even when minimized.' : 'Slide a finger along either edge to try it.'
+  const hint = pending ? (view.live ? 'Live controls still use your saved settings.' :
+    'Apply changes to try the new settings.') : tip
+
   return <main>
     <header>
-      <div className="brand"><img src={mark} alt="" /><h1>Glider</h1></div>
-      <span className={'status ' + (connected ? 'connected' : '')}><i />{status}</span>
-      {desktop && <button className={'primary ' + (view.live ? 'on' : '')}
-        disabled={busy || !ready || offline || (!!pending && !view.live)} onClick={() => commit(false)}>
-        <Power size={16} />{view.live ? 'Pause controls' : 'Enable controls'}
-      </button>}
-      <button className="about" aria-label="About Glider" onClick={() => dialog.current?.showModal()}>
-        <Info size={19} />
-      </button>
-    </header>
-    <div className="workspace">
-      <Surface view={pending ? { ...view, settings: pending } : view} demo={!desktop} change={setView} />
-      <fieldset disabled={!ready || busy || offline}>
-        <Controls settings={pending ?? view.settings} update={update} />
-      </fieldset>
-    </div>
-    <footer>
-      <div className={'note ' + (problem ? 'error' : '')} role="status">
-        {problem ? <CircleAlert size={16} /> : <i className={view.live ? 'live' : ''} />}
-        <b>{problem ? 'Notice' : view.live ? 'Live' : 'Preview'}</b>
-        <span>{problem || detail}</span>
-      </div>
-      {pending && <div className="buttons">
-        <button className="link" disabled={busy} onClick={() => { setPending(null); setError('') }}>Discard</button>
-        <button className="primary" disabled={busy || offline} onClick={() => commit(true)}>Apply changes</button>
+      <h1>
+        <svg width="40" height="30" viewBox="0 0 54 34" aria-hidden>
+          <path d="M0 26 17 0h10L10 26zm11 8L33 0h10L21 34zm16 0L44 8h10L37 34z" />
+        </svg>Glider
+      </h1>
+      <span className={'status' + (connected ? ' connected' : '')}><i />{status}</span>
+      {desktop && <div className="mode" role="group" aria-label="System controls">
+        <button aria-pressed={!view.live} title="Preview gestures without changing Windows"
+          disabled={locked} onClick={() => view.live && commit(false)}>Preview</button>
+        <button aria-pressed={view.live} title="Use gestures to control Windows"
+          disabled={locked || (!!pending && !view.live)}
+          onClick={() => !view.live && commit(false)}>Live</button>
       </div>}
+      <button className="help" aria-label="About Glider" title="How to use Glider"
+        onClick={() => dialog.current?.showModal()}>?</button>
+    </header>
+    <div className="instrument">
+      <Channel edge="left" view={view} {...controls} />
+      <Surface view={pending ? { ...view, settings } : view} demo={!desktop} change={setView} />
+      <Channel edge="right" view={view} {...controls} />
+    </div>
+    <Controls {...controls} />
+    <footer>
+      <div className={'note' + (problem ? ' error' : '')} role="status">
+        {problem && <CircleAlert size={16} />}
+        <span>{problem || hint}</span>
+      </div>
+      {pending ? <div className="buttons">
+        <button className="text" disabled={busy} onClick={() => { setPending(null); setError('') }}>Discard</button>
+        <button className="key apply" disabled={locked} onClick={() => commit(true)}>Apply changes</button>
+      </div> : <button className="text" disabled={locked} onClick={() => update(defaults)}>
+        <RotateCcw size={14} />Restore defaults
+      </button>}
     </footer>
     <dialog ref={dialog} aria-labelledby="about-title">
-      <div className="section-head"><h2 id="about-title">Glider 0.1.0</h2>
-        <button className="about" aria-label="Close" onClick={() => dialog.current?.close()}><X size={19} /></button>
+      <div className="dialog-heading"><h2 id="about-title">Using Glider</h2>
+        <button className="help" aria-label="Close" onClick={() => dialog.current?.close()}><X size={16} /></button>
       </div>
-      <p>Start with one finger in a colored strip. A second finger or a click cancels the gesture until you lift. Glider leaves normal pointer movement enabled.</p>
-      <p>On Windows, the tray menu can pause controls or reopen the window. Your edge settings are saved locally. Live mode resets on each launch.</p>
+      <p>Start with one finger inside an edge and slide up or down. A click or a second finger cancels the swipe until you lift. The pointer can still move.</p>
+      <p><b>Preview</b> lets you try gestures without changing Windows. Choose <b>Live</b> to control the default audio output and your laptop display. Each level appears after the first adjustment.</p>
+      <p>Minimize Glider to keep it running. Switch back to Preview from the tray, or close the window to quit. Glider saves your settings and always starts in Preview.</p>
       <details><summary>Open source notices</summary><pre>{notices}</pre></details>
     </dialog>
   </main>

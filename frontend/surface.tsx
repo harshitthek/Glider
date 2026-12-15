@@ -1,23 +1,35 @@
 import { useRef, type PointerEvent, type CSSProperties } from 'react'
-import { ArrowDown, ArrowUp, Fingerprint, MousePointer2 } from 'lucide-react'
 import { demoEdge, demoLevel, type Edge, type Snapshot } from './model'
-import { actions } from './controls'
 
-type Props = {
-  view: Snapshot
-  demo: boolean
-  change: (view: Snapshot) => void
-}
+type Props = { view: Snapshot; demo: boolean; change: (view: Snapshot) => void }
 
-function Meter({ edge, view }: { edge: Edge; view: Snapshot }) {
-  const action = view.settings[edge]
-  const { icon: Icon, label } = actions[action]
-  const value = action === 'off' ? null : view[action]
-  return <div className={'meter ' + edge}>
-    <span><Icon size={17} />{label}
-      <strong>{value === null ? '—' : value + '%'}</strong>
-    </span>
-    <div className="track"><i style={{ width: (value ?? 0) + '%' }} /></div>
+// The two ends of the illustration respond independently to the adjacent levels.
+// Reuse the linework across input frames instead of rebuilding paths on every poll.
+const contours = Array.from({ length: 32 }, (_, n) => {
+  const t = n / 31
+  const y = 106 + 10 * t
+  const d = [
+    'M -3 ' + y,
+    'C 62 ' + y + ' 87 ' + (89 - 79 * t) + ' 144 ' + (118 - 77 * t),
+    'S 217 ' + (229 - 138 * t) + ' 267 ' + (134 - 36 * t),
+    'S 339 ' + (108 + 21 * t) + ' 403 ' + (105 + 9 * t),
+  ].join(' ')
+  return <path d={d} key={n} opacity={0.58 + t * 0.42} />
+})
+
+function Rail({ view, side }: { view: Snapshot; side: Edge }) {
+  const { settings } = view
+  const action = settings[side]
+  const level = action === 'off' ? null : view[action]
+  return <div aria-hidden className={'rail ' + side + (view.edge === side ? ' engaged' : '') +
+    (action === 'off' ? ' off' : '')}>
+    <span>{settings.reverse ? '−' : '+'}</span>
+    <div className="segments">
+      {Array.from({ length: 29 }, (_, n) => <i key={n} className={
+        level !== null && Math.round(level * 29 / 100) > n ? 'lit' : ''
+      } />)}
+    </div>
+    <span>{settings.reverse ? '+' : '−'}</span>
   </div>
 }
 
@@ -52,37 +64,36 @@ export function Surface({ view, demo, change }: Props) {
     change(next)
   }
 
-  const point = touches[0]
-  const position = (v: number) => Math.round(v * 100) + '%'
-  return <section className="visual" aria-label="Touchpad preview">
-    <div className="section-head">
-      <h2>Touchpad</h2>
-      <span className="readout">{point ? 'X ' + position(point.x) + '   Y ' + position(point.y) :
-        settings.width + '% on each side'}</span>
-    </div>
-    <div className={'pad ' + (demo ? 'demo' : '')}
+  function offset(side: Edge) {
+    const action = settings[side]
+    return action === 'off' ? 0 : 50 - (view[action] ?? 50)
+  }
+  const l = offset('left')
+  const r = offset('right')
+  const shift = (l + r) * 0.35
+  const tilt = (r - l) * 0.09
+  const origin = touches[0]
+  const percent = (v: number) => (v * 100).toFixed(1) + '%'
+  return <div className="bezel">
+    <div className={'pad' + (demo ? ' demo' : '') + (origin ? ' tracking' : '')}
+      role="img" aria-label="Touchpad with two vertical edge controls"
       style={{ '--zone': settings.width + '%' } as CSSProperties}
       onPointerDown={pointer} onPointerMove={pointer} onPointerUp={pointer}
       onPointerCancel={pointer} onLostPointerCapture={pointer}>
-      {(['left', 'right'] as const).map(side => {
-        const Icon = actions[settings[side]].icon
-        return <div key={side} className={'zone ' + side + (edge === side ? ' active' : '') +
-          (settings[side] === 'off' ? ' off' : '')}>
-          <ArrowUp /><Icon className="action" /><ArrowDown />
-        </div>
-      })}
-      {!point && <div className="hint">
-        {demo ? <MousePointer2 /> : <Fingerprint />}
-        <b>{demo ? 'Drag along an edge' : 'Glide along an edge'}</b>
-        <span>{demo ? 'Try the colored strips with your mouse' : 'Slide one finger up or down'}</span>
-      </div>}
-      {touches.length > 1 && <b className="paused">Multi-finger gesture paused</b>}
-      {touches.map((p, i) =>
-        <div key={i} className={'contact ' + (edge || '')} style={{ left: p.x * 100 + '%', top: p.y * 100 + '%' }} />)}
+      <div className="glass" aria-hidden>
+        <div className="fiducials"><i /><i /><i /><i /></div>
+        <svg className="wave" viewBox="0 0 400 220" preserveAspectRatio="none" fill="none"
+          stroke="currentColor" strokeWidth=".95">
+          <g style={{ transform: 'translateY(' + shift + 'px) rotate(' + tilt + 'deg)' }}>{contours}</g>
+        </svg>
+      </div>
+      <Rail view={view} side="left" />
+      <Rail view={view} side="right" />
+      {origin && <div className="scan" style={{ left: percent(origin.x), top: percent(origin.y) }} />}
+      {origin && <div className="coords">{touches.length > 1 ? 'Lift all fingers' :
+        'X ' + percent(origin.x) + '    Y ' + percent(origin.y)}</div>}
+      {touches.map((p, i) => <div key={i} className={'contact' + (edge ? ' on-edge' : '')}
+        style={{ left: percent(p.x), top: percent(p.y) }} />)}
     </div>
-    <div className="meters">
-      <Meter edge="left" view={view} />
-      <Meter edge="right" view={view} />
-    </div>
-  </section>
+  </div>
 }

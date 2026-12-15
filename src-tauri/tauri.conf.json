@@ -14,12 +14,12 @@
       {
         "title": "Glider",
         "label": "main",
-        "width": 1010,
-        "height": 674,
+        "width": 920,
+        "height": 630,
         "minWidth": 640,
         "minHeight": 490,
         "center": true,
-        "theme": "Dark"
+        "theme": "Light"
       }
     ],
     "security": {

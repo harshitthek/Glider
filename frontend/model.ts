@@ -29,6 +29,11 @@ export function swap(settings: Settings): Settings {
   return { ...settings, left: settings.right, right: settings.left }
 }
 
+export function sameSettings(a: Settings, b: Settings): boolean {
+  return a.left === b.left && a.right === b.right && a.reverse === b.reverse &&
+    a.width === b.width && a.sensitivity === b.sensitivity
+}
+
 // The standalone browser demo has no IPC access. Desktop gestures run entirely in Rust.
 export function demoEdge(x: number, settings: Settings): Edge | null {
   const width = settings.width / 100

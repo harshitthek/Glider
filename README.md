@@ -7,7 +7,7 @@ Glider maps one-finger vertical swipes on a Windows Precision Touchpad to master
 1. Open [Windows build](https://github.com/harshitthek/Glider/actions/workflows/windows.yml) and download **Glider-Windows-x64** from a successful run.
 2. Extract the archive and open `Glider.exe` on Windows 11 x64 with WebView2 installed. Development builds are unsigned.
 3. Move one finger across the touchpad. Check that the indicator follows your finger. Start inside the left strip and glide upward to raise the preview volume, then try the right strip for brightness.
-4. Choose **Enable controls** to adjust Windows. **Pause controls** returns to preview. Minimize the window to keep using gestures. The tray menu can restore Glider, pause controls or quit. Closing the window exits.
+4. Select **Live** to adjust Windows. Switch back to **Preview** to pause. Minimize the window to keep using gestures. The tray menu can restore Glider, pause controls or quit. Closing the window exits.
 
 ## Customize
 
