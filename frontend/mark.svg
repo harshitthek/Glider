@@ -1,4 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="15" fill="#20211f"/>
-  <path d="M8 41 25 15h10L18 41zm11 8 22-34h10L29 49zm16 0 17-26h10L45 49z" fill="#ff591c"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 96 96">
+  <title>Gliscor</title>
+  <path fill="#21133f" stroke="#bca4ff" stroke-width="2" stroke-linejoin="round"
+    d="M3 10 30 20 24 6 48 21 72 6 66 20 93 10 85 42 72 52 86 49 70 68 57 63 70 76 48 92 26 76 39 63 26 68 10 49 24 52 11 42Z"/>
+  <path fill="#8054df" d="M3 10 32 21 37 32 11 23 19 40 11 42ZM93 10 64 21 59 32 85 23 77 40 85 42Z"/>
+  <path fill="#ac8bff" d="M3 10 32 21 34 26ZM93 10 64 21 62 26ZM24 6 48 21 72 6 57 27H39Z"/>
+  <path fill="#5735a5" d="M24 6 39 27H57L72 6 58 35 48 42 38 35ZM10 49 30 55 39 63 26 68ZM86 49 66 55 57 63 70 68Z"/>
+  <path fill="#ff671b" d="M18 31 44 43 40 52 26 48ZM78 31 52 43 56 52 70 48Z"/>
+  <path fill="#ffad42" d="M18 31 44 43 43 46 21 37ZM78 31 52 43 53 46 75 37Z"/>
+  <path fill="#9874f7" d="M35 57 48 62 61 57 48 72ZM32 76 39 70 48 80 57 70 64 76 48 88Z"/>
 </svg>

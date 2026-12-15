@@ -1,10 +1,21 @@
 use crate::gesture::Settings;
+use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::{self, ErrorKind, Write}, path::{Path, PathBuf}, sync::Mutex};
 
 pub struct Config {
     path: PathBuf,
     pub lock: Mutex<Startup>,
+}
+
+// Keep the old registry value name, but always launch the running portable
+// executable, including after a rename or move. Building this is read-only.
+pub fn sign_in_program() -> Result<AutoLaunch, String> {
+    let path = std::env::current_exe().map_err(|err| err.to_string())?;
+    AutoLaunchBuilder::new()
+        .set_app_name("Glider")
+        .set_app_path(path.to_str().ok_or("Invalid executable path")?)
+        .build().map_err(|err| err.to_string())
 }
 
 // The same lock serializes sign-in changes, settings replacement and tray pause.
@@ -97,7 +108,7 @@ impl Config {
         if !settings.valid() { return Err("Gesture settings are out of range.".into()); }
         let prior = self.load();
         if prior.is_none() && !recover {
-            return Err("Settings changed on disk. Restart Glider to review them.".into());
+            return Err("Settings changed on disk. Restart Gliscor to review them.".into());
         }
         let record = Record { version: 2, settings, live: settings.remember_live && live };
         let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
@@ -118,6 +129,28 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_uses_the_running_executable_and_the_original_entry() {
+        let program = sign_in_program().unwrap();
+        assert_eq!(program.get_app_name(), "Glider");
+        assert_eq!(Path::new(program.get_app_path()), std::env::current_exe().unwrap());
+        assert!(program.get_args().is_empty());
+    }
+
+    #[test]
+    fn applying_sign_in_off_then_on_performs_both_updates() {
+        let mut startup = Startup { enabled: Some(true) };
+        let updates = std::cell::RefCell::new(Vec::new());
+        for requested in [false, true] {
+            startup.save(requested, |enabled| {
+                updates.borrow_mut().push(enabled);
+                Ok(())
+            }, || panic!("no rollback expected"), || Ok(())).unwrap();
+            assert_eq!(startup.enabled, Some(requested));
+        }
+        assert_eq!(updates.into_inner(), [false, true]);
+    }
 
     #[test]
     fn rollback_failure_rechecks_startup_and_retries_if_unknown() {
@@ -141,7 +174,7 @@ mod tests {
 
     #[test]
     fn partial_backup_is_removed_and_a_completed_backup_is_never_overwritten() {
-        let path = std::env::temp_dir().join(format!("glider-partial-{}.backup", std::process::id()));
+        let path = std::env::temp_dir().join(format!("gliscor-partial-{}.backup", std::process::id()));
         let error = create_backup(&path, b"original", |file| {
             file.write_all(b"orig")?;
             Err(io::Error::other("disk full"))
@@ -156,7 +189,7 @@ mod tests {
 
     #[test]
     fn recovery_retries_only_against_the_same_backup() {
-        let root = std::env::temp_dir().join(format!("glider-recovery-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("gliscor-recovery-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let config = Config::new(root.join("settings.json"));
         let backup = root.join("settings.json.backup");

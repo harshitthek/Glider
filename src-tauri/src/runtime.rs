@@ -1,4 +1,5 @@
 mod delivery;
+mod levels;
 
 use delivery::{Delivery, Ticket, WRITE_INTERVAL};
 use crate::gesture::{Action, Cancel, Edge, Frame, Gesture, Settings, Touch};
@@ -20,6 +21,7 @@ pub struct Snapshot {
     pub edge: Option<Edge>,
     pub volume: Option<i32>,
     pub brightness: Option<i32>,
+    pub reading: bool,
     pub muted: bool,
     pub hold_available: bool,
     pub recovery: bool,
@@ -31,7 +33,7 @@ impl Default for Snapshot {
         Self {
             settings: Settings::default(), live: false, status: "Waiting for touch",
             touches: vec![], edge: None, volume: Some(50), brightness: Some(50), error: None,
-            muted: false, hold_available: false, recovery: false,
+            muted: false, hold_available: false, recovery: false, reading: false,
         }
     }
 }
@@ -51,6 +53,7 @@ pub struct Runtime {
     pub view: Snapshot,
     gesture: Gesture,
     delivery: Delivery,
+    levels: levels::Monitor,
     pub signals: Arc<Signals>,
     epoch: u64,
     last_report: Option<Instant>,
@@ -82,11 +85,13 @@ impl Runtime {
                 self.view.brightness = None;
                 self.view.muted = false;
             }
+            self.refresh_levels();
         }
         if self.timed_out(now) {
             self.cancel(true);
             self.view.status = "Lift to resume";
         }
+        self.retry_idle_levels();
     }
 
     fn timed_out(&self, now: Instant) -> bool {
@@ -125,6 +130,7 @@ impl Runtime {
         self.view.error = None;
         self.view.settings = settings;
         self.view.live = live;
+        self.refresh_levels();
     }
 
     pub fn receive(&mut self, input: Result<Frame, &'static str>, now: Instant) -> bool {
@@ -210,12 +216,19 @@ impl Runtime {
     fn complete(&mut self, ticket: Ticket, outcome: Outcome, now: Instant) {
         self.poll(now);
         if !self.delivery.finish(ticket, outcome != Outcome::Failed) {
+            // A cancelled ticket may already have reached Windows. Discard
+            // the old sample and read back without reviving its indicator.
+            if outcome != Outcome::Skipped && self.view.live {
+                self.levels.written(ticket.action);
+                self.refresh_levels();
+            }
             return;
         }
         if outcome == Outcome::Skipped {
             self.indicator = None;
             return;
         }
+        self.levels.written(ticket.action);
         let result = match outcome {
             Outcome::Level { value, observed_mute } => Some((value, observed_mute == Some(true))),
             _ => None,
@@ -225,6 +238,7 @@ impl Runtime {
         }
         self.indicator = Some((now, Indicator::confirmed(ticket.action, result)));
         *self.view.level(ticket.action) = result.map(|(level, _)| level);
+        if result.is_none() { self.refresh_levels(); }
         self.view.error = match (outcome, ticket.action) {
             (Outcome::Unverified, _) => Some("Change applied. Windows did not report the new level."),
             (Outcome::Failed, Action::Brightness) => Some("Could not set brightness on the built-in display."),
@@ -235,6 +249,7 @@ impl Runtime {
 }
 
 pub fn start(shared: Shared) {
+    levels::start(&shared);
     // The queue holds one target per swipe. A single outstanding wake-up is enough.
     let (wake, ready) = mpsc::sync_channel::<()>(1);
     let control = shared.clone();

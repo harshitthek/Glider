@@ -34,7 +34,7 @@ export function Preferences({ dialog, settings, view, update, locked, saving, ch
         <X size={16} />
       </button>
     </div>
-    {view.recovery && <p role="alert">Glider couldn’t read the saved settings. Stay in Preview or
+    {view.recovery && <p role="alert">Gliscor couldn’t read the saved settings. Stay in Preview or
       back up the old file and save these settings.</p>}
     {toggle('indicator', 'Show level on screen', 'Show volume, mute and brightness while using Live.')}
     {toggle('hold', 'Hold pointer during swipes', view.hold_available
@@ -42,14 +42,14 @@ export function Preferences({ dialog, settings, view, update, locked, saving, ch
       : 'Unavailable until Windows can distinguish the pad from other pointers.')}
     <label className="preference quiet">
       <span>Pause after typing <output>{settings.typing_ms ? settings.typing_ms + ' ms' : 'Off'}</output>
-        <small>Ignore new touches during this interval. Glider keeps only the last keypress time.</small>
+        <small>Ignore new touches during this interval. Gliscor keeps only the last keypress time.</small>
       </span>
       <input type="range" aria-label="Pause after typing" min={0} max={1500} step={50}
         aria-valuetext={settings.typing_ms ? settings.typing_ms + ' milliseconds' : 'Off'}
         disabled={locked} value={settings.typing_ms}
         onChange={e => update({ ...settings, typing_ms: e.target.valueAsNumber })} />
     </label>
-    {toggle('startup', 'Start at sign-in', 'Open this copy of Glider when you sign in to Windows.')}
+    {toggle('startup', 'Start at sign-in', 'Open this copy of Gliscor when you sign in to Windows.')}
     {toggle('remember_live', 'Remember Live mode', 'Start in the last mode you used. Switching to Preview also pauses the next launch.')}
     {error && <p role="alert">{error}</p>}
     <div className="buttons">

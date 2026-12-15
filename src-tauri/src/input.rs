@@ -283,11 +283,11 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let class = WNDCLASSW {
             hInstance: instance, lpfnWndProc: Some(window_proc),
-            lpszClassName: w!("Glider.Input.2"), ..Default::default()
+            lpszClassName: w!("Gliscor.Input.2"), ..Default::default()
         };
         if RegisterClassW(&class) == 0 { return Err(windows::core::Error::from_win32()); }
         let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.lpszClassName, w!("Glider Input"), WS_POPUP,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.lpszClassName, w!("Gliscor Input"), WS_POPUP,
             0, 0, 0, 0, HWND::default(), HMENU::default(), instance, None,
         )?;
         let target = RAWINPUTDEVICE {

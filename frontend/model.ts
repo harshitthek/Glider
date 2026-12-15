@@ -17,6 +17,7 @@ export type Snapshot = {
   status: string
   volume: number | null
   brightness: number | null
+  reading: boolean
   muted: boolean
   hold_available: boolean
   recovery: boolean
@@ -32,7 +33,7 @@ export const defaults: Settings = {
 export const initial: Snapshot = {
   settings: defaults, live: false, status: 'Waiting for touch',
   volume: 50, brightness: 50, edge: null, touches: [], error: null,
-  muted: false, hold_available: false, recovery: false,
+  muted: false, hold_available: false, recovery: false, reading: false,
 }
 
 export function swap(settings: Settings): Settings {

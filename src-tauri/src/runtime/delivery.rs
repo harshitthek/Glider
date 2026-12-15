@@ -54,6 +54,10 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
+    pub fn busy(&self, action: Action) -> bool {
+        self.queue.iter().any(|job| job.ticket.action == action && (job.dirty || job.writing.is_some()))
+    }
+
     pub fn reset(&mut self) {
         self.active = None;
         self.queue.clear();

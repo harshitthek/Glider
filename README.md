@@ -1,29 +1,37 @@
-# Glider
+# Gliscor
 
-Glider maps one-finger vertical swipes on a Windows Precision Touchpad to master volume and built-in display brightness. A Rust backend handles gestures and system controls. Tauri hosts a React settings window.
+Gliscor maps one-finger vertical swipes on a Windows Precision Touchpad to master volume and built-in display brightness. A Rust backend handles gestures and system controls. Tauri hosts a React settings window.
 
 ## Try a build
 
-1. Download the Windows x64 ZIP from [Releases](https://github.com/harshitthek/Glider/releases) or **Glider-Windows-x64** from a successful [Windows build](https://github.com/harshitthek/Glider/actions/workflows/windows.yml).
-2. Extract the archive and open `Glider.exe` on Windows 11 x64 with WebView2 installed. Development builds are unsigned.
+1. Download **Gliscor-Windows-x64** from a successful [Windows build](https://github.com/harshitthek/Glider/actions/workflows/windows.yml). [Earlier releases](https://github.com/harshitthek/Glider/releases) use the name Glider.
+2. Extract the archive and open `Gliscor.exe` on Windows 11 x64 with WebView2 installed. Development builds are unsigned.
 3. Move one finger across the touchpad. Check that the indicator follows your finger. Start inside the left strip and glide upward to raise the preview volume, then try the right strip for brightness.
-4. Select **Live** to adjust Windows. Switch back to **Preview** to pause. Minimize the window to keep using gestures. The tray menu can restore Glider, pause controls or quit. Closing the window exits.
+4. Select **Live** to adjust Windows. Switch back to **Preview** to pause. Minimize the window to keep using gestures. The tray menu can restore Gliscor, pause controls or quit. Closing the window exits.
+
+### Upgrading from Glider
+
+Quit Glider before opening Gliscor. The two names share the same settings folder and Windows startup entry. If you used **Start at sign-in**, turn it off and apply, then turn it back on and apply in Gliscor to point Windows to the new executable. Opening the app leaves the startup entry alone.
 
 ## Customize
 
-Choose Volume, Brightness or Disabled on each edge. Change the shared width (6–22% per side), sensitivity or direction, then select **Apply changes**. Glider keeps settings in `%APPDATA%\dev.harshitthek.glider\settings.json`. Existing v0.1 settings load in Preview. If the file is unreadable or newer than this version, Glider stays in Preview and offers to back it up before replacement.
+Choose Volume, Brightness or Disabled on each edge. Change the shared width (6–22% per side), sensitivity or direction, then select **Apply changes**. Gliscor keeps settings in `%APPDATA%\dev.harshitthek.glider\settings.json`. Existing v0.1 settings load in Preview. If the file is unreadable or newer than this version, Gliscor stays in Preview and offers to back it up before replacement.
 
 The touchpad reader runs in the background while the app is open. It processes contact positions in memory. A swipe starting in the middle stays a pointer gesture. A click, a rejected touch, or an additional finger cancels the gesture until all fingers lift. If the session locks, the computer sleeps, a device changes or touch reports stop for 250 ms, lift all fingers before trying again. A device call Windows has already accepted may still finish.
 
-Preview meters start at 50%. Live meters show the level read back after the last adjustment. Glider leaves mute alone and follows the default audio output. Brightness needs a WMI-compatible built-in panel. External monitors are unsupported.
+Preview meters start at 50%. Live reads the assigned levels on entry, when you return to the window and after a device or session change. The meters show an ellipsis during the first check and a dash if Windows supplies no reading. After a swipe finishes or is cancelled, Gliscor retries any check it deferred during the swipe.
+
+Live can run a second copy of `Gliscor.exe` in the background to read levels. This copy never changes a level or opens a window. Gliscor replaces it if a request takes longer than four seconds. It listens for external brightness changes and checks every two seconds if the panel has no event subscription.
+
+During a Live swipe, a translucent meter shows the requested percentage in lavender and the reported level in white. Windows high-contrast mode uses an opaque background and system colors. A crossed-out speaker means the output is muted. Gliscor leaves mute alone and follows the default audio output. Brightness needs a WMI-compatible built-in panel. External monitors are unsupported.
 
 ## Windows settings
 
 Open the sliders button next to Help. The on-screen indicator is on by default. The other options start off.
 
 - **Show level on screen** displays the requested value while applying a change, then the reported level, mute status or a failure. The indicator disappears after 1.2 seconds.
-- **Hold pointer during swipes** is available only when Glider can isolate the touchpad. An external mouse or a separate built-in pointing device can make this option unavailable. A recognized Live swipe holds movement until lift, cancellation or Escape. Clicks and scrolling still pass through.
-- **Pause after typing** ignores gestures that begin within the selected interval (up to 1.5 seconds). The typing guard keeps only a timestamp. Glider checks keyboard activity for this guard or Escape during pointer hold. It does not log keys.
+- **Hold pointer during swipes** is available only when Gliscor can isolate the touchpad. An external mouse or a separate built-in pointing device can make this option unavailable. A recognized Live swipe holds movement until lift, cancellation or Escape. Clicks and scrolling still pass through.
+- **Pause after typing** ignores gestures that begin within the selected interval (up to 1.5 seconds). The typing guard keeps only a timestamp. Gliscor checks keyboard activity for this guard or Escape during pointer hold. It does not log keys.
 - **Start at sign-in** opens the current executable. Turn it off before moving or deleting this portable copy. Opening another v0.2 instance restores the first window.
 - **Remember Live mode** restores the last saved mode independently of startup. Switching to Preview from the window or tray saves a pause. Close older versions before starting this build.
 

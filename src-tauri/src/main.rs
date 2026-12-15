@@ -12,7 +12,6 @@ use config::Config;
 use gesture::Settings;
 use runtime::{Shared, Snapshot};
 use tauri::{menu::{MenuBuilder, MenuItemBuilder}, tray::TrayIconBuilder, AppHandle, Manager, State};
-use tauri_plugin_autostart::ManagerExt;
 
 fn show(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -27,23 +26,23 @@ fn snapshot(state: State<'_, Shared>) -> Snapshot {
     state.lock().unwrap().view.clone()
 }
 
-fn startup(app: &AppHandle, enable: bool) -> Result<(), String> {
-    let manager = app.autolaunch();
+fn startup(manager: &auto_launch::AutoLaunch, enable: bool) -> Result<(), String> {
     let result = if enable { manager.enable() } else { manager.disable() };
     result.map_err(|e| format!("Could not update sign-in startup: {e}"))
 }
 
 #[tauri::command]
 fn save_settings(
-    settings: Settings, recover: bool, app: AppHandle, state: State<'_, Shared>, file: State<'_, Config>,
+    settings: Settings, recover: bool, program: State<'_, auto_launch::AutoLaunch>,
+    state: State<'_, Shared>, file: State<'_, Config>,
 ) -> Result<Snapshot, String> {
     let mut sign_in = file.lock.lock().unwrap();
     let previous = state.lock().unwrap().view.clone();
     if previous.recovery && !recover { return Err("Confirm settings recovery first.".into()); }
     if !settings.valid() { return Err("Gesture settings are out of range.".into()); }
     if let Err(error) = sign_in.save(
-        settings.startup, |enabled| startup(&app, enabled),
-        || app.autolaunch().is_enabled().ok(),
+        settings.startup, |enabled| startup(&program, enabled),
+        || program.is_enabled().ok(),
         || file.save(settings, previous.live, recover && previous.recovery),
     ) {
         let mut guard = state.lock().unwrap();
@@ -83,10 +82,22 @@ fn set_live(live: bool, state: State<'_, Shared>, file: State<'_, Config>) -> Re
 }
 
 fn main() {
+    // Run the isolated reader before the single-instance or UI setup.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(output::probe::MODE)) {
+        output::probe::serve();
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                if let Some(state) = window.try_state::<Shared>() {
+                    state.lock().unwrap().refresh_levels();
+                }
+            }
+        })
         .setup(|app| {
+            let program = config::sign_in_program().map_err(std::io::Error::other)?;
             let path = app.path().app_config_dir()?.join("settings.json");
             let file = Config::new(path);
             let state = Shared::default();
@@ -97,7 +108,7 @@ fn main() {
                 } else {
                     guard.view.recovery = true;
                 }
-                match app.autolaunch().is_enabled() {
+                match program.is_enabled() {
                     Ok(enabled) => {
                         file.lock.lock().unwrap().enabled = Some(enabled);
                         guard.view.settings.startup = enabled;
@@ -109,15 +120,16 @@ fn main() {
                     }
                 }
             }
+            app.manage(program);
             app.manage(file);
             app.manage(state.clone());
-            let open = MenuItemBuilder::with_id("show", "Show Glider").build(app)?;
+            let open = MenuItemBuilder::with_id("show", "Show Gliscor").build(app)?;
             let pause = MenuItemBuilder::with_id("pause", "Switch to preview").build(app)?;
-            let quit = MenuItemBuilder::with_id("quit", "Quit Glider").build(app)?;
+            let quit = MenuItemBuilder::with_id("quit", "Quit Gliscor").build(app)?;
             let menu = MenuBuilder::new(app).items(&[&open, &pause, &quit]).build()?;
             TrayIconBuilder::new()
-                .icon(app.default_window_icon().expect("Glider icon").clone())
-                .tooltip("Glider")
+                .icon(app.default_window_icon().expect("Gliscor icon").clone())
+                .tooltip("Gliscor")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show(app),
@@ -131,5 +143,5 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, save_settings, set_live])
         .run(tauri::generate_context!())
-        .expect("Glider could not start");
+        .expect("Gliscor could not start");
 }
