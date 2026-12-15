@@ -1,0 +1,7 @@
+/build/
+/Glider.exe
+/dist/
+/node_modules/
+/src-tauri/target/
+/src-tauri/gen/
+/src-tauri/icons/

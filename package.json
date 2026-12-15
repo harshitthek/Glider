@@ -1,0 +1,25 @@
+{
+  "name": "glider",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite frontend --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "tsc --noEmit && vite build frontend --outDir ../dist --emptyOutDir",
+    "tauri": "tauri",
+    "test": "node --test tests-web/*.test.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "lucide-react": "1.92.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.4"
+  }
+}
