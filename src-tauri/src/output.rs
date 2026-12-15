@@ -1,6 +1,7 @@
 //! Panel WMI calls adapted from Margin's brightness.rs. See THIRD-PARTY-NOTICES.txt.
 mod audio;
-pub mod monitor;
+mod monitor;
+pub mod probe;
 
 use crate::{gesture::Action, lifecycle::Signals};
 use std::sync::Arc;

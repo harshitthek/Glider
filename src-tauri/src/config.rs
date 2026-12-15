@@ -1,10 +1,21 @@
 use crate::gesture::Settings;
+use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::{self, ErrorKind, Write}, path::{Path, PathBuf}, sync::Mutex};
 
 pub struct Config {
     path: PathBuf,
     pub lock: Mutex<Startup>,
+}
+
+// Keep the old registry value name, but always launch the running portable
+// executable, including after a rename or move. Building this is read-only.
+pub fn sign_in_program() -> Result<AutoLaunch, String> {
+    let path = std::env::current_exe().map_err(|err| err.to_string())?;
+    AutoLaunchBuilder::new()
+        .set_app_name("Glider")
+        .set_app_path(path.to_str().ok_or("Invalid executable path")?)
+        .build().map_err(|err| err.to_string())
 }
 
 // The same lock serializes sign-in changes, settings replacement and tray pause.
@@ -120,17 +131,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn applying_sign_in_off_then_on_replaces_the_legacy_program() {
+    fn sign_in_uses_the_running_executable_and_the_original_entry() {
+        let program = sign_in_program().unwrap();
+        assert_eq!(program.get_app_name(), "Glider");
+        assert_eq!(Path::new(program.get_app_path()), std::env::current_exe().unwrap());
+        assert!(program.get_args().is_empty());
+    }
+
+    #[test]
+    fn applying_sign_in_off_then_on_performs_both_updates() {
         let mut startup = Startup { enabled: Some(true) };
-        let command = std::cell::Cell::new(Some("Glider.exe"));
+        let updates = std::cell::RefCell::new(Vec::new());
         for requested in [false, true] {
             startup.save(requested, |enabled| {
-                command.set(enabled.then_some("Gliscor.exe"));
+                updates.borrow_mut().push(enabled);
                 Ok(())
             }, || panic!("no rollback expected"), || Ok(())).unwrap();
-            assert_eq!(command.get(), requested.then_some("Gliscor.exe"));
             assert_eq!(startup.enabled, Some(requested));
         }
+        assert_eq!(updates.into_inner(), [false, true]);
     }
 
     #[test]

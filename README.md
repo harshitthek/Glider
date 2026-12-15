@@ -19,7 +19,9 @@ Choose Volume, Brightness or Disabled on each edge. Change the shared width (6â€
 
 The touchpad reader runs in the background while the app is open. It processes contact positions in memory. A swipe starting in the middle stays a pointer gesture. A click, a rejected touch, or an additional finger cancels the gesture until all fingers lift. If the session locks, the computer sleeps, a device changes or touch reports stop for 250 ms, lift all fingers before trying again. A device call Windows has already accepted may still finish.
 
-Preview meters start at 50%. Live reads the assigned levels on entry, when you return to the window and after a device or session change. The meters show an ellipsis during the first check and a dash if Windows supplies no reading. Supported panels also report brightness changes made outside Gliscor. These checks never adjust the levels.
+Preview meters start at 50%. Live reads the assigned levels on entry, when you return to the window and after a device or session change. The meters show an ellipsis during the first check and a dash if Windows supplies no reading. After a swipe finishes or is cancelled, Gliscor retries any check it deferred during the swipe.
+
+Live can run a second copy of `Gliscor.exe` in the background to read levels. This copy never changes a level or opens a window. Gliscor replaces it if a request takes longer than four seconds. It listens for external brightness changes and checks every two seconds if the panel has no event subscription.
 
 During a Live swipe, a translucent meter shows the requested percentage in lavender and the reported level in white. Windows high-contrast mode uses an opaque background and system colors. A crossed-out speaker means the output is muted. Gliscor leaves mute alone and follows the default audio output. Brightness needs a WMI-compatible built-in panel. External monitors are unsupported.
 

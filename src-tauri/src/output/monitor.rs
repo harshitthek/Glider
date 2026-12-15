@@ -1,5 +1,4 @@
-//! Read-only COM access on a dedicated thread. A slow panel query must
-//! never delay a swipe, a pause, or an input timeout.
+//! Read-only COM access in the level reader process.
 use super::{audio, Wmi};
 use windows::{
     core::BSTR,
@@ -24,8 +23,7 @@ impl Reader {
     pub fn brightness(&mut self) -> Option<i32> {
         if self.panel.is_none() {
             let panel = Wmi::connect().ok()?;
-            // Event delivery is optional. Even drivers without notifications
-            // can still supply the current value on entry, focus and resume.
+            // The supervisor falls back to periodic reads without an event source.
             self.events = unsafe {
                 panel.services.ExecNotificationQuery(
                     &BSTR::from("WQL"), &BSTR::from("SELECT * FROM WmiMonitorBrightnessEvent"),
@@ -34,7 +32,12 @@ impl Reader {
             };
             self.panel = Some(panel);
         }
-        self.panel.as_ref()?.read().ok().filter(|value| (0..=100).contains(value))
+        let value = self.panel.as_ref()?.read().ok().filter(|value| (0..=100).contains(value));
+        if value.is_none() {
+            self.events = None;
+            self.panel = None;
+        }
+        value
     }
 
     // None means this driver has no active subscription. A timeout checks
