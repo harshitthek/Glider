@@ -23,7 +23,7 @@ impl Outputs {
         Some(Self { panel: None })
     }
 
-    pub fn adjust(&mut self, action: Action, delta: i32, allowed: impl Fn() -> bool) -> Option<i32> {
+    pub fn adjust(&mut self, action: Action, target: impl FnOnce(i32) -> Option<i32>) -> Option<i32> {
         match action {
             Action::Volume => unsafe {
                 let devices: IMMDeviceEnumerator = CoCreateInstance(
@@ -32,10 +32,12 @@ impl Outputs {
                 let endpoint: IAudioEndpointVolume = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)
                     .ok()?.Activate(CLSCTX_ALL, None).ok()?;
                 let current = endpoint.GetMasterVolumeLevelScalar().ok()?;
-                let next = (current + delta as f32 / 100.0).clamp(0.0, 1.0);
-                if !allowed() { return None; }
-                endpoint.SetMasterVolumeLevelScalar(next, std::ptr::null()).ok()?;
-                Some((next * 100.0).round() as i32)
+                let now = (current * 100.0).round() as i32;
+                let next = target(now)?;
+                if next != now {
+                    endpoint.SetMasterVolumeLevelScalar(next as f32 / 100.0, std::ptr::null()).ok()?;
+                }
+                Some(next)
             },
             Action::Brightness => {
                 if self.panel.is_none() {
@@ -43,9 +45,10 @@ impl Outputs {
                 }
                 let panel = self.panel.as_ref()?;
                 let result = panel.read().ok().filter(|n| (0..=100).contains(n)).and_then(|now| {
-                    let next = (now + delta).clamp(0, 100);
-                    if !allowed() { return None; }
-                    panel.write(next).ok()?;
+                    let next = target(now)?;
+                    if next != now {
+                        panel.write(next).ok()?;
+                    }
                     Some(next)
                 });
                 if result.is_none() { self.panel = None; }

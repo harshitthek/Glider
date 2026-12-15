@@ -35,7 +35,9 @@ npm run tauri -- icon frontend/mark.svg
 npm run tauri -- dev
 ```
 
-The automated tests use synthetic frames. Before relying on a build, try both edges in preview, start in the center and cross an edge, and try two-finger scrolling. Only deliberate one-finger swipes starting on an enabled edge should change a meter.
+The [swipe fixtures](tests-web/swipes.json) run in the browser model and in Rust with synthetic input and simulated outputs. At default sensitivity, an upward half-pad swipe from 50 should reach 80 whether it takes one movement report or fifty. The Windows worker groups updates within each swipe, preserves reversals at the limits and waits at least 16 ms between writes. A normal lift lets the last adjustment finish. Cancelling a swipe discards its pending adjustment.
+
+Before relying on a build, try both edges in Preview, start in the center and cross an edge, and try two-finger scrolling. Only deliberate one-finger swipes starting on an enabled edge should change a meter. Actual brightness steps depend on the panel.
 
 ## Acknowledgments
 

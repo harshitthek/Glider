@@ -62,15 +62,27 @@ pub struct Frame {
     pub blocked: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cancel {
+    Blocked,
+    MultipleContacts,
+    InvalidPosition,
+    ChangedContact,
+    Drift,
+    Outside,
+    Disabled,
+    Reset,
+}
+
 #[derive(Debug, Default)]
 pub enum Gesture {
     #[default]
     Idle,
-    Ignored,
+    Ignored(Cancel),
     Tracking {
         edge: Edge,
         start: Touch,
-        anchor: f32,
+        steps: i32,
         active: bool,
     },
 }
@@ -85,13 +97,17 @@ impl Gesture {
 
     pub fn advance(&mut self, frame: &Frame, settings: Settings) -> Option<(Action, i32)> {
         if frame.blocked || frame.touches.len() > 1 {
-            *self = Self::Ignored;
+            *self = Self::Ignored(if frame.blocked { Cancel::Blocked } else { Cancel::MultipleContacts });
             return None;
         }
         let Some(&touch) = frame.touches.first() else {
             *self = Self::Idle;
             return None;
         };
+        if !(0.0..=1.0).contains(&touch.x) || !(0.0..=1.0).contains(&touch.y) {
+            *self = Self::Ignored(Cancel::InvalidPosition);
+            return None;
+        }
         let width = f32::from(settings.width) / 100.0;
         if matches!(self, Self::Idle) {
             let edge = if touch.x <= width {
@@ -103,33 +119,40 @@ impl Gesture {
             };
             *self = match edge {
                 Some(edge) if settings.action(edge) != Action::Off => Self::Tracking {
-                    edge, start: touch, anchor: touch.y, active: false,
+                    edge, start: touch, steps: 0, active: false,
                 },
-                _ => Self::Ignored,
+                Some(_) => Self::Ignored(Cancel::Disabled),
+                None => Self::Ignored(Cancel::Outside),
             };
             return None;
         }
-        let Self::Tracking { edge, start, anchor, active } = self else { return None };
+        let Self::Tracking { edge, start, steps, active } = self else { return None };
         let distance = if *edge == Edge::Left { touch.x } else { 1.0 - touch.x };
         let dx = (touch.x - start.x).abs();
-        let dy = *anchor - touch.y;
-        if touch.id != start.id || distance > width + 0.025 ||
-            (!*active && dx > 0.035 && dx > dy.abs()) {
-            *self = Self::Ignored;
+        let dy = start.y - touch.y;
+        if touch.id != start.id {
+            *self = Self::Ignored(Cancel::ChangedContact);
             return None;
         }
-        if !*active && (dy.abs() < 0.04 || dy.abs() < 1.5 * dx) {
+        if distance > width + 0.025 || (!*active && dx > 0.035 && dx > dy.abs()) {
+            *self = Self::Ignored(Cancel::Drift);
+            return None;
+        }
+        // Count whole steps from touch-down, so splitting the same travel into more
+        // reports cannot accumulate floating-point error or lose a fractional step.
+        let travel = (dy * 1_000_000.0).round() as i32;
+        if !*active && (travel.abs() < 40_000 || dy.abs() < 1.5 * dx) {
             return None;
         }
         *active = true;
-        // Preserve sub-step movement when a gesture changes direction.
-        let unit = [0.060, 0.045, 0.032, 0.024, 0.018][usize::from(settings.sensitivity) - 1];
-        let steps = (dy / unit).trunc() as i32;
-        if steps == 0 {
+        let unit = [60_000, 45_000, 32_000, 24_000, 18_000][usize::from(settings.sensitivity) - 1];
+        let total = travel / unit;
+        let moved = total - *steps;
+        if moved == 0 {
             return None;
         }
-        *anchor -= steps as f32 * unit;
-        let delta = steps.clamp(-5, 5) * if settings.reverse { -2 } else { 2 };
+        *steps = total;
+        let delta = moved * if settings.reverse { -2 } else { 2 };
         Some((settings.action(*edge), delta))
     }
 }
@@ -173,7 +196,7 @@ mod tests {
             assert_eq!(g.advance(&one(0.01, 0.2), s), None);
             g.advance(&Frame::default(), s);
             g.advance(&one(0.01, 0.9), s);
-            assert_eq!(g.advance(&one(0.01, 0.0), s), Some((Action::Volume, 10)));
+            assert_eq!(g.advance(&one(0.01, 0.0), s), Some((Action::Volume, 56)));
         }
     }
 

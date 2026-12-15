@@ -1,5 +1,5 @@
 import { useRef, type PointerEvent, type CSSProperties } from 'react'
-import { demoEdge, demoLevel, type Edge, type Snapshot } from './model'
+import { demoEdge, demoSwipe, type Edge, type Snapshot } from './model'
 
 type Props = { view: Snapshot; demo: boolean; change: (view: Snapshot) => void }
 
@@ -35,7 +35,7 @@ function Rail({ view, side }: { view: Snapshot; side: Edge }) {
 
 export function Surface({ view, demo, change }: Props) {
   const { touches, edge, settings } = view
-  const drag = useRef<{ id: number; y: number; origin: number; edge: Edge | null } | null>(null)
+  const drag = useRef<{ id: number; y: number; move: ReturnType<typeof demoSwipe>; edge: Edge | null } | null>(null)
   function pointer(e: PointerEvent<HTMLDivElement>) {
     if (!demo || !e.isPrimary) return
     const el = e.currentTarget
@@ -48,7 +48,7 @@ export function Surface({ view, demo, change }: Props) {
       const edge = demoEdge(x, settings)
       const action = edge && settings[edge]
       const origin = action && action !== 'off' ? view[action] ?? 50 : 50
-      drag.current = { id: e.pointerId, y, origin, edge }
+      drag.current = { id: e.pointerId, y, move: demoSwipe(origin, settings), edge }
     }
     const d = drag.current
     if (!d || d.id !== e.pointerId) return
@@ -60,7 +60,7 @@ export function Surface({ view, demo, change }: Props) {
     if (d.edge && (d.edge === 'left' ? x : 1 - x) > settings.width / 100 + 0.025) d.edge = null
     const next = { ...view, touches: [{ x, y }], edge: d.edge }
     const action = d.edge && settings[d.edge]
-    if (action && action !== 'off') next[action] = demoLevel(d.origin, d.y - y, settings)
+    if (action && action !== 'off') next[action] = d.move(d.y - y)
     change(next)
   }
 

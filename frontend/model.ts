@@ -41,9 +41,18 @@ export function demoEdge(x: number, settings: Settings): Edge | null {
   return edge && settings[edge] !== 'off' ? edge : null
 }
 
-export function demoLevel(origin: number, travel: number, settings: Settings): number {
-  if (Math.abs(travel) < 0.04) return origin
-  const step = [0.06, 0.045, 0.032, 0.024, 0.018][settings.sensitivity - 1]
-  const delta = Math.trunc(travel / step) * (settings.reverse ? -2 : 2)
-  return Math.min(100, Math.max(0, origin + delta))
+export function demoSwipe(level: number, settings: Settings) {
+  const step = [60000, 45000, 32000, 24000, 18000][settings.sensitivity - 1]
+  let active = false
+  let previous = 0
+  return (travel: number) => {
+    const distance = Math.round(Math.abs(travel) * 1_000_000) * Math.sign(travel)
+    if (!active && Math.abs(distance) < 40000) return level
+    active = true
+    const total = Math.trunc(distance / step)
+    const delta = (total - previous) * (settings.reverse ? -2 : 2)
+    previous = total
+    level = Math.min(100, Math.max(0, level + delta))
+    return level
+  }
 }

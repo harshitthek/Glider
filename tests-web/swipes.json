@@ -1,0 +1,12 @@
+[
+  { "name": "half up",         "level": 50, "path": [0.75, 0.25],       "expected": 80 },
+  { "name": "half down",       "level": 50, "path": [0.25, 0.75],       "expected": 20 },
+  { "name": "return",          "level": 50, "path": [0.75, 0.25, 0.75], "expected": 50 },
+  { "name": "upper reversal",  "level": 98, "path": [0.75, 0.25, 0.29], "expected": 98 },
+  { "name": "lower reversal",  "level": 2,  "path": [0.25, 0.75, 0.71], "expected": 2 },
+  { "name": "stationary",      "level": 50, "path": [0.5, 0.5],         "expected": 50 },
+  { "name": "below threshold", "level": 50, "path": [0.75, 0.711],      "expected": 50 },
+  { "name": "at threshold",    "level": 50, "path": [0.75, 0.71],       "expected": 52 },
+  { "name": "full range",      "level": 50, "path": [1, 0],             "expected": 100 },
+  { "name": "fractional",      "level": 50, "path": [0.5, 0.45, 0.436], "expected": 54 }
+]

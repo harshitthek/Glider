@@ -1,6 +1,24 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { defaults, demoEdge, demoLevel, swap, sameSettings } from '../frontend/model.ts'
+import { readFileSync } from 'node:fs'
+import { defaults, demoEdge, demoSwipe, swap, sameSettings } from '../frontend/model.ts'
+
+const swipes = JSON.parse(readFileSync(new URL('./swipes.json', import.meta.url), 'utf8'))
+for (const { name, level, path, expected } of swipes) {
+  test(name, () => {
+    for (const count of [1, 2, 3, 10, 50]) {
+      const move = demoSwipe(level, defaults)
+      let actual = level
+      for (let j = 1; j < path.length; j++) {
+        for (let i = 1; i <= count; i++) {
+          const y = path[j - 1] + (path[j] - path[j - 1]) * i / count
+          actual = move(path[0] - y)
+        }
+      }
+      assert.equal(actual, expected, `${count} reports per segment`)
+    }
+  })
+}
 
 test('zones include the boundary and exclude the center', () => {
   for (const [pos, side] of [[0,'left'], [.12,'left'], [.13,null], [.87,null], [.88,'right'], [1,'right']]) {
@@ -24,6 +42,7 @@ test('reverting any edited control clears unsaved changes', () => {
 })
 
 test('preview travel respects direction, speed, dead zone and limits', () => {
+  const demoLevel = (level, travel, settings) => demoSwipe(level, settings)(travel)
   assert.equal(demoLevel(50, 0, defaults), 50)
   assert.equal(demoLevel(50, .03, defaults), 50)
   assert.equal(demoLevel(50, .1, defaults), 56)
