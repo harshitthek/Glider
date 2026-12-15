@@ -36,9 +36,18 @@ test('swapping twice restores the mapping without changing tuning', () => {
 test('reverting any edited control clears unsaved changes', () => {
   assert.equal(sameSettings(defaults, swap(swap(defaults))), true)
   for (const field of [{ left: 'off' }, { right: 'off' }, { width: 6 }, { width: 22 },
-    { sensitivity: 1 }, { sensitivity: 5 }, { reverse: true }]) {
+    { sensitivity: 1 }, { sensitivity: 5 }, { reverse: true }, { indicator: false },
+    { hold: true }, { typing_ms: 350 }, { startup: true }, { remember_live: true }]) {
     assert.equal(sameSettings(defaults, { ...defaults, ...field }), false)
   }
+})
+
+test('a fresh install starts with Windows integrations off except level feedback', () => {
+  assert.equal(defaults.startup, false)
+  assert.equal(defaults.remember_live, false)
+  assert.equal(defaults.indicator, true)
+  assert.equal(defaults.hold, false)
+  assert.equal(defaults.typing_ms, 0)
 })
 
 test('preview travel respects direction, speed, dead zone and limits', () => {

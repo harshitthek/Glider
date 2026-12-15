@@ -2,66 +2,104 @@
 
 mod gesture;
 mod input;
+mod lifecycle;
 mod output;
 mod runtime;
 
+mod config;
+
+use config::Config;
 use gesture::Settings;
 use runtime::{Shared, Snapshot};
-use std::{fs, path::PathBuf};
-use tauri::{menu::{MenuBuilder, MenuItemBuilder}, tray::TrayIconBuilder, Manager, State};
+use tauri::{menu::{MenuBuilder, MenuItemBuilder}, tray::TrayIconBuilder, AppHandle, Manager, State};
+use tauri_plugin_autostart::ManagerExt;
 
-struct ConfigFile(PathBuf);
+fn show(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
 
 #[tauri::command]
 fn snapshot(state: State<'_, Shared>) -> Snapshot {
     state.lock().unwrap().view.clone()
 }
 
+fn startup(app: &AppHandle, enable: bool) -> Result<(), String> {
+    let manager = app.autolaunch();
+    let result = if enable { manager.enable() } else { manager.disable() };
+    result.map_err(|e| format!("Could not update sign-in startup: {e}"))
+}
+
 #[tauri::command]
 fn save_settings(
-    settings: Settings, state: State<'_, Shared>, file: State<'_, ConfigFile>,
+    settings: Settings, recover: bool, app: AppHandle, state: State<'_, Shared>, file: State<'_, Config>,
 ) -> Result<Snapshot, String> {
-    if !settings.valid() {
-        return Err("Edge width or sensitivity is out of range.".into());
+    let _write = file.lock.lock().unwrap();
+    let previous = state.lock().unwrap().view.clone();
+    if previous.recovery && !recover { return Err("Confirm settings recovery first.".into()); }
+    if !settings.valid() { return Err("Gesture settings are out of range.".into()); }
+    let changed = settings.startup != previous.settings.startup;
+    if changed { startup(&app, settings.startup)?; }
+    if let Err(error) = file.save(settings, previous.live, recover && previous.recovery) {
+        if changed { startup(&app, previous.settings.startup)?; }
+        return Err(error);
     }
-    let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
-    let path = &file.inner().0;
-    let parent = path.parent().ok_or("Cannot locate the settings directory.")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
-    fs::rename(&temporary, path).map_err(|e| e.to_string())?;
     let mut guard = state.lock().unwrap();
-    let live = guard.view.live;
-    guard.configure(settings, live);
+    guard.configure(settings, previous.live);
+    guard.view.recovery = false;
     Ok(guard.view.clone())
 }
 
 #[tauri::command]
-fn set_live(live: bool, state: State<'_, Shared>) -> Snapshot {
+fn set_live(live: bool, state: State<'_, Shared>, file: State<'_, Config>) -> Result<Snapshot, String> {
+    let _write = file.lock.lock().unwrap();
+    let settings = {
+        let mut guard = state.lock().unwrap();
+        if live && guard.view.recovery { return Err("Recover your settings before enabling Live.".into()); }
+        let settings = guard.view.settings;
+        // A pause takes effect before any disk I/O, including on a read-only drive.
+        if !live { guard.configure(settings, false); }
+        settings
+    };
+    if settings.remember_live {
+        if let Err(e) = file.save(settings, live, false) {
+            state.lock().unwrap().view.error = Some("Could not save the startup mode.");
+            return Err(format!("Could not save the startup mode: {e}"));
+        }
+    }
     let mut guard = state.lock().unwrap();
-    let settings = guard.view.settings;
-    guard.configure(settings, live);
-    guard.view.clone()
+    if live { guard.configure(settings, true); }
+    Ok(guard.view.clone())
 }
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_autostart::Builder::new().build())
         .setup(|app| {
             let path = app.path().app_config_dir()?.join("settings.json");
+            let file = Config::new(path);
             let state = Shared::default();
-            if path.exists() {
-                let saved = fs::read(&path).ok()
-                    .and_then(|data| serde_json::from_slice::<Settings>(&data).ok())
-                    .filter(|s| s.valid());
+            {
                 let mut guard = state.lock().unwrap();
-                if let Some(settings) = saved {
-                    guard.configure(settings, false);
+                if let Some((settings, live)) = file.load() {
+                    guard.configure(settings, live);
                 } else {
-                    guard.view.error = Some("Saved settings could not be read. Using defaults.");
+                    guard.view.recovery = true;
+                }
+                match app.autolaunch().is_enabled() {
+                    Ok(enabled) => guard.view.settings.startup = enabled,
+                    Err(_) => {
+                        let settings = guard.view.settings;
+                        guard.configure(settings, false);
+                        guard.view.error = Some("Could not check startup settings. Started in Preview.");
+                    }
                 }
             }
-            app.manage(ConfigFile(path));
+            app.manage(file);
             app.manage(state.clone());
             let open = MenuItemBuilder::with_id("show", "Show Glider").build(app)?;
             let pause = MenuItemBuilder::with_id("pause", "Switch to preview").build(app)?;
@@ -72,14 +110,8 @@ fn main() {
                 .tooltip("Glider")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "show" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                        }
-                    }
-                    "pause" => { set_live(false, app.state::<Shared>()); }
+                    "show" => show(app),
+                    "pause" => { let _ = set_live(false, app.state::<Shared>(), app.state::<Config>()); }
                     "quit" => app.exit(0),
                     _ => {}
                 })

@@ -4,18 +4,28 @@ Glider maps one-finger vertical swipes on a Windows Precision Touchpad to master
 
 ## Try a build
 
-1. Open [Windows build](https://github.com/harshitthek/Glider/actions/workflows/windows.yml) and download **Glider-Windows-x64** from a successful run.
+1. Download the Windows x64 ZIP from [Releases](https://github.com/harshitthek/Glider/releases) or **Glider-Windows-x64** from a successful [Windows build](https://github.com/harshitthek/Glider/actions/workflows/windows.yml).
 2. Extract the archive and open `Glider.exe` on Windows 11 x64 with WebView2 installed. Development builds are unsigned.
 3. Move one finger across the touchpad. Check that the indicator follows your finger. Start inside the left strip and glide upward to raise the preview volume, then try the right strip for brightness.
 4. Select **Live** to adjust Windows. Switch back to **Preview** to pause. Minimize the window to keep using gestures. The tray menu can restore Glider, pause controls or quit. Closing the window exits.
 
 ## Customize
 
-Choose Volume, Brightness or Disabled on each edge. Change the width (6–22% per side), sensitivity or direction, then select **Apply changes**. Applied settings are stored in `%APPDATA%\dev.harshitthek.glider\settings.json`. Live mode always starts off.
+Choose Volume, Brightness or Disabled on each edge. Change the shared width (6–22% per side), sensitivity or direction, then select **Apply changes**. Glider keeps settings in `%APPDATA%\dev.harshitthek.glider\settings.json`. Existing v0.1 settings load in Preview. If the file is unreadable or newer than this version, Glider stays in Preview and offers to back it up before replacement.
 
-The touchpad reader runs in the background while the app is open. It processes contact positions in memory. A swipe starting in the middle stays a pointer gesture. A click, a rejected touch, or an additional finger cancels the gesture until all fingers lift. Glider leaves Windows pointer movement enabled, so the cursor can move during an edge swipe.
+The touchpad reader runs in the background while the app is open. It processes contact positions in memory. A swipe starting in the middle stays a pointer gesture. A click, a rejected touch, or an additional finger cancels the gesture until all fingers lift. If the session locks, the computer sleeps, a device changes or touch reports stop for 250 ms, lift all fingers before trying again. A device call Windows has already accepted may still finish.
 
-Preview meters start at 50%. Live meters show the last level requested successfully by Glider after each adjustment. They do not track changes from other apps. Volume follows the default audio output and leaves mute state alone. Brightness needs an active WMI-compatible built-in panel. External monitor control is outside this version.
+Preview meters start at 50%. Live meters show the level read back after the last adjustment. Glider leaves mute alone and follows the default audio output. Brightness needs a WMI-compatible built-in panel. External monitors are unsupported.
+
+## Windows settings
+
+Open the sliders button next to Help. The on-screen indicator is on by default. The other options start off.
+
+- **Show level on screen** displays the requested value while applying a change, then the reported level, mute status or a failure. The indicator disappears after 1.2 seconds.
+- **Hold pointer during swipes** is available only when Glider can isolate the touchpad. An external mouse or a separate built-in pointing device can make this option unavailable. A recognized Live swipe holds movement until lift, cancellation or Escape. Clicks and scrolling still pass through.
+- **Pause after typing** ignores gestures that begin within the selected interval (up to 1.5 seconds). The typing guard keeps only a timestamp. Glider checks keyboard activity for this guard or Escape during pointer hold. It does not log keys.
+- **Start at sign-in** opens the current executable. Turn it off before moving or deleting this portable copy. Opening another v0.2 instance restores the first window.
+- **Remember Live mode** restores the last saved mode independently of startup. Switching to Preview from the window or tray saves a pause. Close older versions before starting this build.
 
 ## Development
 

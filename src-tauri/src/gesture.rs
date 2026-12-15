@@ -17,13 +17,26 @@ pub struct Settings {
     pub width: u8,
     pub sensitivity: u8,
     pub reverse: bool,
+    #[serde(default)]
+    pub startup: bool,
+    #[serde(default)]
+    pub remember_live: bool,
+    #[serde(default = "indicator_default")]
+    pub indicator: bool,
+    #[serde(default)]
+    pub typing_ms: u16,
+    #[serde(default)]
+    pub hold: bool,
 }
+
+fn indicator_default() -> bool { true }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             left: Action::Volume, right: Action::Brightness,
             width: 12, sensitivity: 3, reverse: false,
+            startup: false, remember_live: false, indicator: true, typing_ms: 0, hold: false,
         }
     }
 }
@@ -31,6 +44,7 @@ impl Default for Settings {
 impl Settings {
     pub fn valid(self) -> bool {
         (6..=22).contains(&self.width) && (1..=5).contains(&self.sensitivity)
+            && self.typing_ms <= 1500
     }
 
     pub fn action(self, edge: Edge) -> Action {
@@ -71,6 +85,7 @@ pub enum Cancel {
     Drift,
     Outside,
     Disabled,
+    Typing,
     Reset,
 }
 
@@ -203,7 +218,7 @@ mod tests {
     #[test]
     fn assignments_and_validation() {
         let s = Settings { left: Action::Off, right: Action::Volume, reverse: true,
-                           width: 22, sensitivity: 5 };
+                           width: 22, sensitivity: 5, ..Settings::default() };
         let mut g = Gesture::Idle;
         g.advance(&one(0.0, 0.5), s);
         assert_eq!(g.advance(&one(0.0, 0.1), s), None);

@@ -1,9 +1,11 @@
 //! Panel WMI calls adapted from Margin's brightness.rs. See THIRD-PARTY-NOTICES.txt.
-use crate::gesture::Action;
+mod audio;
+
+use crate::{gesture::Action, lifecycle::Signals};
+use std::sync::Arc;
 use windows::{
     core::{w, BSTR, VARIANT},
     Win32::{
-        Media::Audio::{eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator},
         System::{
             Com::*,
             Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
@@ -12,56 +14,69 @@ use windows::{
     },
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Confirmed(i32, bool),
+    Unverified,
+    Skipped,
+    Failed,
+}
+
 pub struct Outputs {
     panel: Option<Wmi>,
+    audio: Option<audio::Audio>,
+    signals: Arc<Signals>,
+    epoch: u64,
 }
 
 impl Outputs {
     // Construct and use COM objects only on the action worker.
-    pub fn new() -> Option<Self> {
+    pub fn new(signals: Arc<Signals>) -> Option<Self> {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()? };
-        Some(Self { panel: None })
+        let audio = audio::Audio::connect(signals.clone()).ok();
+        Some(Self { panel: None, audio, epoch: signals.epoch(), signals })
     }
 
-    pub fn adjust(&mut self, action: Action, target: impl FnOnce(i32) -> Option<i32>) -> Option<i32> {
-        match action {
-            Action::Volume => unsafe {
-                let devices: IMMDeviceEnumerator = CoCreateInstance(
-                    &MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER,
-                ).ok()?;
-                let endpoint: IAudioEndpointVolume = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)
-                    .ok()?.Activate(CLSCTX_ALL, None).ok()?;
-                let current = endpoint.GetMasterVolumeLevelScalar().ok()?;
-                let now = (current * 100.0).round() as i32;
-                let next = target(now)?;
-                if next != now {
-                    endpoint.SetMasterVolumeLevelScalar(next as f32 / 100.0, std::ptr::null()).ok()?;
+    pub fn adjust(
+        &mut self, action: Action, target: impl FnOnce(i32, bool) -> Option<i32>,
+        allowed: impl FnOnce() -> bool,
+    ) -> Outcome {
+        let epoch = self.signals.epoch();
+        if epoch != self.epoch {
+            self.panel = None;
+            self.audio = audio::Audio::connect(self.signals.clone()).ok();
+            self.epoch = epoch;
+        }
+        let outcome = match action {
+            Action::Volume => {
+                if self.audio.is_none() {
+                    self.audio = audio::Audio::connect(self.signals.clone()).ok();
                 }
-                Some(next)
-            },
+                self.audio.as_ref().and_then(|audio| audio.adjust(target, allowed).ok())
+            }
             Action::Brightness => {
                 if self.panel.is_none() {
                     self.panel = Wmi::connect().ok();
                 }
-                let panel = self.panel.as_ref()?;
-                let result = panel.read().ok().filter(|n| (0..=100).contains(n)).and_then(|now| {
-                    let next = target(now)?;
-                    if next != now {
-                        panel.write(next).ok()?;
-                    }
-                    Some(next)
-                });
-                if result.is_none() { self.panel = None; }
-                result
+                self.panel.as_ref().and_then(|panel| panel.adjust(target, allowed).ok())
             }
             Action::Off => None,
+        }.unwrap_or(Outcome::Failed);
+        if matches!(outcome, Outcome::Failed | Outcome::Unverified) {
+            match action {
+                Action::Volume => self.audio = None,
+                Action::Brightness => self.panel = None,
+                Action::Off => {}
+            }
         }
+        outcome
     }
 }
 
 impl Drop for Outputs {
     fn drop(&mut self) {
         self.panel = None;
+        self.audio = None;
         unsafe { CoUninitialize() };
     }
 }
@@ -124,7 +139,21 @@ impl Wmi {
         }
     }
 
-    fn write(&self, value: i32) -> windows::core::Result<()> {
+    fn adjust(
+        &self, target: impl FnOnce(i32, bool) -> Option<i32>, allowed: impl FnOnce() -> bool,
+    ) -> windows::core::Result<Outcome> {
+        let current = self.read()?;
+        if !(0..=100).contains(&current) { return Ok(Outcome::Failed); }
+        let Some(next) = target(current, false) else { return Ok(Outcome::Skipped) };
+        if next == current { return Ok(Outcome::Confirmed(current, false)); }
+        if !self.write(next, allowed)? { return Ok(Outcome::Skipped); }
+        Ok(match self.read() {
+            Ok(level @ 0..=100) => Outcome::Confirmed(level, false),
+            _ => Outcome::Unverified,
+        })
+    }
+
+    fn write(&self, value: i32, allowed: impl FnOnce() -> bool) -> windows::core::Result<bool> {
         let Some(instance) = self.first("SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE")? else {
             return Err(windows::core::Error::empty());
         };
@@ -148,6 +177,8 @@ impl Wmi {
             params.Put(w!("Timeout"), 0, &VARIANT::from(0i32), 0)?;
             params.Put(w!("Brightness"), 0, &VARIANT::from(value.clamp(0, 100)), 0)?;
             let mut output: Option<IWbemClassObject> = None;
+            // Preparing the WMI call can block. Revalidate after all lookups.
+            if !allowed() { return Ok(false); }
             self.services.ExecMethod(
                 &path,
                 &BSTR::from("WmiSetBrightness"),
@@ -163,6 +194,6 @@ impl Wmi {
             )?;
             if i32::try_from(&code)? != 0 { return Err(windows::core::Error::empty()); }
         }
-        Ok(())
+        Ok(true)
     }
 }

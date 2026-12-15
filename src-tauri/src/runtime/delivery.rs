@@ -43,7 +43,7 @@ struct Swipe {
     target: Target,
     updated: Instant,
     dirty: bool,
-    writing: bool,
+    writing: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -62,7 +62,7 @@ impl Delivery {
     pub fn end(&mut self, cancel: bool) {
         if self.active.take().is_some() {
             let last = self.queue.back().unwrap();
-            if cancel || (!last.dirty && !last.writing) {
+            if cancel || (!last.dirty && last.writing.is_none()) {
                 self.queue.pop_back();
             }
         }
@@ -81,7 +81,7 @@ impl Delivery {
                 target: Target { delta: 0, low: 0, high: 100 },
                 updated: now,
                 dirty: false,
-                writing: false,
+                writing: None,
             });
         }
         let last = self.queue.back_mut().unwrap();
@@ -104,7 +104,7 @@ impl Delivery {
 
     pub fn next(&mut self, now: Instant) -> Option<Ticket> {
         while let Some(job) = self.queue.front() {
-            if !job.dirty || job.writing {
+            if !job.dirty || job.writing.is_some() {
                 return None;
             }
             if now.duration_since(job.updated) < MAX_AGE {
@@ -123,8 +123,15 @@ impl Delivery {
         }
         let job = self.queue.front_mut()?;
         job.dirty = false;
-        job.writing = true;
+        // Pending deltas can change updated while this operation waits on WMI.
+        job.writing = Some(job.updated);
         Some(job.target.resolve(start))
+    }
+
+    pub fn can_write(&self, ticket: Ticket, now: Instant) -> bool {
+        self.queue.front().is_some_and(|job| {
+            job.ticket == ticket && job.writing.is_some_and(|t| now.duration_since(t) < MAX_AGE)
+        })
     }
 
     pub fn finish(&mut self, ticket: Ticket, success: bool) -> bool {
@@ -132,7 +139,7 @@ impl Delivery {
         if job.ticket != ticket {
             return false;
         }
-        job.writing = false;
+        job.writing = None;
         if !success || (!job.dirty && self.active != Some(ticket)) {
             self.remove_front();
         }

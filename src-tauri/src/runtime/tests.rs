@@ -1,5 +1,5 @@
 use super::*;
-use std::time::Duration;
+use crate::lifecycle::Event;
 
 fn at(ms: u64) -> Duration {
     Duration::from_millis(ms)
@@ -40,7 +40,7 @@ fn deliver(state: &mut Runtime, now: Instant, expected: Action, level: &mut i32)
     let target = state.delivery.target(ticket, *level, now).unwrap();
     assert!((0..=100).contains(&target));
     *level = target;
-    state.finish(ticket, Some(target));
+    state.complete(ticket, Outcome::Confirmed(target, false), now);
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn cancellation_during_read_discards_the_target_until_lift() {
         assert!(matches!(state.gesture, Gesture::Ignored(r) if r == reason));
         assert!(!state.receive(Ok(touch(0.02, 0.1)), now));
         assert_eq!(state.delivery.target(old, 50, now), None);
-        state.finish(old, Some(56));
+        state.complete(old, Outcome::Confirmed(56, false), now);
         assert_eq!(state.view.volume, None);
         state.receive(Ok(Frame::default()), now);
         state.receive(Ok(touch(0.02, 0.75)), now);
@@ -143,11 +143,69 @@ fn updates_during_read_and_write_use_the_latest_target() {
     assert_eq!(state.delivery.target(first, 50, now + at(90)), Some(80));
     state.receive(Ok(touch(0.02, 0.75)), now + at(100));
     state.receive(Ok(Frame::default()), now + at(101));
-    state.finish(first, Some(80));
+    state.complete(first, Outcome::Confirmed(80, false), now + at(102));
     let mut level = 80;
     deliver(&mut state, now + at(110), Action::Volume, &mut level);
     assert_eq!(level, 50);
     assert!(state.delivery.next(now + at(111)).is_none());
+}
+
+#[test]
+fn newer_input_does_not_renew_an_expired_write_or_lose_its_own_target() {
+    let now = Instant::now();
+    let mut state = live_swipe(now);
+    state.view.volume = Some(50);
+    let ticket = state.delivery.next(now).unwrap();
+    assert_eq!(state.target(ticket, 50, false, now + at(10)), Some(56));
+    state.receive(Ok(touch(0.02, 0.55)), now + at(180));
+    state.receive(Ok(touch(0.02, 0.25)), now + at(360));
+    state.receive(Ok(Frame::default()), now + at(361));
+    assert!(state.can_write(ticket, now + at(499)));
+    assert!(!state.can_write(ticket, now + at(500)));
+    state.complete(ticket, Outcome::Skipped, now + at(500));
+    assert_eq!(state.view.volume, Some(50));
+    assert!(state.view.error.is_none() && state.indicator(now + at(500)).is_none());
+    let mut level = 50;
+    deliver(&mut state, now + at(520), Action::Volume, &mut level);
+    assert_eq!(level, 80);
+    assert!(state.delivery.next(now + at(521)).is_none());
+}
+
+#[test]
+fn missing_readback_preserves_later_movement_without_confirming_or_repeating_the_write() {
+    let now = Instant::now();
+    for more in [false, true] {
+        let mut state = live_swipe(now);
+        let ticket = state.delivery.next(now).unwrap();
+        assert_eq!(state.target(ticket, 50, false, now), Some(56));
+        if more { state.receive(Ok(touch(0.02, 0.25)), now + at(1)); }
+        state.receive(Ok(Frame::default()), now + at(2));
+        state.complete(ticket, Outcome::Unverified, now + at(3));
+        assert_eq!(state.view.volume, None);
+        assert_eq!(state.view.error, Some("Change applied. Windows did not report the new level."));
+        if more {
+            let mut level = 56;
+            deliver(&mut state, now + at(20), Action::Volume, &mut level);
+            assert_eq!(level, 80);
+            assert!(state.view.error.is_none());
+        }
+        assert!(state.delivery.next(now + at(22)).is_none());
+    }
+}
+
+#[test]
+fn pre_change_lift_decoded_after_a_device_change_cannot_rearm_input() {
+    let now = Instant::now();
+    let mut state = live_swipe(now);
+    let old = state.signals.epoch();
+    state.signals.notify(Event::Display);
+    state.receive_frame(Frame::default(), old, now);
+    state.receive(Ok(touch(0.02, 0.75)), now);
+    assert!(!state.receive(Ok(touch(0.02, 0.25)), now));
+    assert!(state.delivery.next(now).is_none());
+    state.receive(Ok(Frame::default()), now);
+    state.receive(Ok(touch(0.02, 0.75)), now);
+    assert!(state.receive(Ok(touch(0.02, 0.25)), now));
 }
 
 #[test]
@@ -189,4 +247,161 @@ fn expiry_pause_settings_and_disconnect_invalidate_delayed_reads() {
     assert!(!state.receive(Err("disconnected"), now));
     assert!(!state.receive(Ok(touch(0.02, 0.25)), now));
     assert_eq!(state.delivery.target(old, 50, now), None);
+}
+
+#[test]
+fn interrupted_write_cannot_cross_session_or_device_boundaries() {
+    for (event, recovery) in [
+        (Event::Suspend, Some(Event::Resume)),
+        (Event::Lock, Some(Event::Unlock)),
+        (Event::Disconnect, Some(Event::Connect)),
+        (Event::Audio, None),
+        (Event::Display, None),
+        (Event::Device, None),
+    ] {
+        let now = Instant::now();
+        let mut state = live_swipe(now);
+        let old = state.delivery.next(now).unwrap();
+        assert_eq!(state.target(old, 50, false, now), Some(56));
+        assert!(state.can_write(old, now));
+        state.signals.notify(event);
+        assert!(!state.can_write(old, now + at(1)));
+        assert!(state.view.edge.is_none() && state.view.touches.is_empty());
+        if let Some(resume) = recovery {
+            state.receive(Ok(Frame::default()), now);
+            assert!(!state.receive(Ok(touch(0.02, 0.75)), now));
+            assert!(state.view.edge.is_none());
+            state.signals.notify(resume);
+        }
+        assert!(!state.receive(Ok(touch(0.02, 0.25)), now + at(2)));
+        state.receive(Ok(Frame::default()), now + at(3));
+        state.receive(Ok(touch(0.02, 0.75)), now + at(4));
+        assert!(state.receive(Ok(touch(0.02, 0.25)), now + at(5)));
+        state.complete(old, Outcome::Confirmed(56, true), now + at(6));
+        assert_eq!(state.view.volume, None);
+        let mut new_device = 13;
+        deliver(&mut state, now + at(7), Action::Volume, &mut new_device);
+        assert_eq!(new_device, 43);
+        assert!(state.delivery.next(now + at(8)).is_none());
+    }
+}
+
+#[test]
+fn resume_does_not_unlock_a_locked_session() {
+    let now = Instant::now();
+    let mut state = live_swipe(now);
+    let ticket = state.delivery.next(now).unwrap();
+    for event in [Event::Lock, Event::Suspend, Event::Resume] {
+        state.signals.notify(event);
+    }
+    assert_eq!(state.target(ticket, 50, false, now), None);
+    state.receive(Ok(Frame::default()), now);
+    state.receive(Ok(touch(0.02, 0.75)), now);
+    assert!(state.view.edge.is_none());
+    assert_eq!(state.view.status, "Input paused");
+    state.signals.notify(Event::Unlock);
+    state.receive(Ok(Frame::default()), now);
+    state.receive(Ok(touch(0.02, 0.75)), now);
+    assert_eq!(state.view.edge, Some(Edge::Left));
+}
+
+#[test]
+fn pointer_hold_requires_activation_live_and_an_isolated_pad() {
+    let now = Instant::now();
+    let mut state = Runtime::default();
+    let settings = Settings { hold: true, ..Settings::default() };
+    state.configure(settings, true);
+    state.receive(Ok(touch(0.02, 0.75)), now);
+    state.view.hold_available = true;
+    assert!(!state.holding(now));
+    state.receive(Ok(touch(0.02, 0.5)), now);
+    assert!(state.holding(now));
+    state.view.hold_available = false;
+    assert!(!state.holding(now));
+    state.view.hold_available = true;
+    state.key(true, now);
+    assert!(!state.holding(now));
+    assert!(state.delivery.next(now).is_none());
+    state.receive(Ok(Frame::default()), now);
+    state.configure(settings, false);
+    state.receive(Ok(touch(0.02, 0.75)), now);
+    state.receive(Ok(touch(0.02, 0.5)), now);
+    assert!(!state.holding(now));
+}
+
+#[test]
+fn missing_lift_releases_even_if_output_is_blocked() {
+    let now = Instant::now();
+    let mut state = live_swipe(now);
+    state.view.settings.hold = true;
+    state.view.hold_available = true;
+    let ticket = state.delivery.next(now).unwrap();
+    assert_eq!(state.target(ticket, 50, false, now), Some(56));
+    assert!(state.holding(now + at(249)));
+    assert!(!state.holding(now + at(250)));
+    assert!(!state.can_write(ticket, now + at(250)));
+    state.complete(ticket, Outcome::Confirmed(56, false), now + at(251));
+    assert_eq!(state.view.volume, None);
+    assert_eq!(state.view.edge, None);
+    assert!(!state.receive(Ok(touch(0.02, 0.2)), now + at(252)));
+    state.receive(Ok(Frame::default()), now + at(253));
+    state.receive(Ok(touch(0.02, 0.75)), now + at(254));
+    assert!(state.receive(Ok(touch(0.02, 0.25)), now + at(255)));
+}
+
+#[test]
+fn quiet_period_blocks_only_new_contacts_until_lift() {
+    for (interval, elapsed, allowed) in [(0, 0, true), (350, 349, false),
+                                         (350, 350, true), (350, 351, true)] {
+        let start = Instant::now();
+        let mut state = Runtime::default();
+        state.configure(Settings { typing_ms: interval, ..Settings::default() }, true);
+        state.key(false, start);
+        let now = start + at(elapsed);
+        state.receive(Ok(touch(0.02, 0.75)), now);
+        state.key(false, now);
+        assert_eq!(state.receive(Ok(touch(0.02, 0.25)), now + at(50)), allowed);
+        if !allowed {
+            assert!(!state.receive(Ok(touch(0.02, 0.15)), now + at(400)));
+            state.receive(Ok(Frame::default()), now + at(401));
+            state.receive(Ok(touch(0.02, 0.75)), now + at(402));
+            assert!(state.receive(Ok(touch(0.02, 0.25)), now + at(403)));
+        }
+    }
+}
+
+#[test]
+fn indicator_reconciles_requested_level_and_device_feedback() {
+    let now = Instant::now();
+    let mut state = live_swipe(now);
+    let ticket = state.delivery.next(now).unwrap();
+    assert_eq!(state.target(ticket, 50, true, now), Some(56));
+    assert_eq!(state.indicator(now), Some(Indicator::pending(Action::Volume, 56, true)));
+    state.complete(ticket, Outcome::Confirmed(55, true), now);
+    assert_eq!(state.view.volume, Some(55));
+    assert!(state.view.muted);
+    assert_eq!(state.indicator(now), Some(Indicator::confirmed(Action::Volume, Some((55, true)))));
+    assert!(state.indicator(now + at(1200)).is_none());
+    state.configure(Settings::default(), false);
+    assert!(!state.view.muted);
+    assert!(state.indicator(now).is_none());
+}
+
+#[test]
+fn missing_panel_does_not_disable_volume() {
+    let now = Instant::now();
+    let mut state = Runtime::default();
+    state.configure(Settings::default(), true);
+    state.receive(Ok(touch(0.98, 0.75)), now);
+    state.receive(Ok(touch(0.98, 0.25)), now);
+    let ticket = state.delivery.next(now).unwrap();
+    state.complete(ticket, Outcome::Failed, now);
+    assert!(state.view.error.is_some());
+    state.receive(Ok(Frame::default()), now);
+    state.receive(Ok(touch(0.02, 0.75)), now);
+    state.receive(Ok(touch(0.02, 0.25)), now);
+    let mut volume = 50;
+    deliver(&mut state, now, Action::Volume, &mut volume);
+    assert_eq!(volume, 80);
+    assert!(state.view.error.is_none());
 }

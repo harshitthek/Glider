@@ -1,11 +1,16 @@
 //! Windows HID reader. Adapted from Margin's touchpad/raw.rs (see THIRD-PARTY-NOTICES.txt).
-use crate::gesture::{Frame, Touch};
-use std::{collections::BTreeMap, mem::size_of};
+pub mod hud;
+mod pointer;
+
+use crate::{gesture::{Frame, Touch}, lifecycle::{Event, Signals}, runtime::Shared};
+use std::{cell::OnceCell, collections::BTreeMap, mem::size_of,
+          sync::{mpsc::SyncSender, Arc}, time::Instant};
 use windows::{
     core::w,
     Win32::{
         Devices::HumanInterfaceDevice::*,
-        Foundation::{HANDLE, HINSTANCE, HWND},
+        Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
+        System::{LibraryLoader::GetModuleHandleW, RemoteDesktop::*},
         UI::{Input::*, WindowsAndMessaging::*},
     },
 };
@@ -47,7 +52,7 @@ impl Batch {
         // Continuations have zero contact count on hybrid touchpads.
         if count > 0 || self.remaining == 0 {
             let incomplete = self.remaining > 0;
-            self.frame = Frame { blocked: incomplete, ..Frame::default() };
+            self.frame = Frame { blocked: incomplete || count > 1, ..Frame::default() };
             self.remaining = count;
         }
         Some(())
@@ -161,9 +166,7 @@ impl Device {
     }
 }
 
-fn packet(
-    param: isize, device: &mut Option<Device>, callback: &mut impl FnMut(Frame),
-) -> Option<()> {
+fn packet(param: isize, device: &mut Option<Device>, state: &Shared, wake: &SyncSender<()>, epoch: u64) -> Option<()> {
     // Read the header and HID byte counts separately. RAWINPUT's mouse union can be
     // larger than a valid short HID packet, so never cast the full packet to RAWINPUT.
     let mut storage = [0u64; 2048];
@@ -178,9 +181,20 @@ fn packet(
     }
     // SAFETY: storage is aligned and the returned byte count includes the whole header.
     let header = unsafe { storage.as_ptr().cast::<RAWINPUTHEADER>().read() };
+    if header.dwType == RIM_TYPEKEYBOARD.0 {
+        if (got as usize) < header_size + size_of::<RAWKEYBOARD>() { return None; }
+        let key = unsafe { storage.as_ptr().cast::<u8>().add(header_size).cast::<RAWKEYBOARD>().read() };
+        if matches!(key.Message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            state.lock().unwrap().key(key.VKey == 0x1b, Instant::now());
+        }
+        return Some(());
+    }
     if header.dwType != RIM_TYPEHID.0 { return Some(()); }
     if device.as_ref().map(|d| d.handle) != Some(header.hDevice) {
-        if device.is_some() { callback(Frame { blocked: true, ..Frame::default() }); }
+        if device.is_some() {
+            state.lock().unwrap().receive(Err("Touchpad changed"), Instant::now());
+        }
+        state.lock().unwrap().view.hold_available = false;
         *device = Device::open(header.hDevice);
     }
     let pad = device.as_mut()?;
@@ -191,42 +205,157 @@ fn packet(
     if length == 0 || count == 0 || count > (hid.len() - 8) / length { return None; }
     for report in hid[8..].chunks_exact_mut(length).take(count) {
         if let Some(frame) = pad.read(report)? {
-            callback(frame);
+            if state.lock().unwrap().receive_frame(frame, epoch, Instant::now()) {
+                let _ = wake.try_send(());
+            }
+        } else if pad.batch.remaining > 0 {
+            // Never leave the previous single-finger swipe active while waiting
+            // for the next part of a multi-contact report.
+            state.lock().unwrap().receive(Ok(Frame { blocked: true, ..Frame::default() }), Instant::now());
         }
     }
     Some(())
 }
 
-pub fn listen(mut receive: impl FnMut(Result<Frame, &'static str>)) -> windows::core::Result<()> {
-    // A dedicated message-only window keeps registration independent of WebView focus.
+thread_local! {
+    static SIGNALS: OnceCell<Arc<Signals>> = const { OnceCell::new() };
+    static STATE: OnceCell<Shared> = const { OnceCell::new() };
+}
+
+fn event(message: u32, code: u32) -> Option<Event> {
+    Some(match (message, code) {
+        (WM_POWERBROADCAST, PBT_APMSUSPEND) => Event::Suspend,
+        (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL) => Event::Resume,
+        (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => Event::Lock,
+        (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => Event::Unlock,
+        (WM_WTSSESSION_CHANGE, WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT) => Event::Disconnect,
+        (WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT) => Event::Connect,
+        (WM_DISPLAYCHANGE, _) => Event::Display,
+        (WM_DEVICECHANGE, DBT_DEVNODES_CHANGED) | (WM_INPUT_DEVICE_CHANGE, _) => Event::Device,
+        _ => return None,
+    })
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if let Some(change) = event(msg, w.0 as u32) {
+        SIGNALS.with(|s| {
+            if let Some(signals) = s.get() { signals.notify(change); }
+        });
+        if msg == WM_POWERBROADCAST { return LRESULT(1); }
+    }
+    DefWindowProcW(hwnd, msg, w, l)
+}
+
+fn keyboard(hwnd: HWND, enabled: bool) -> windows::core::Result<()> {
+    let raw = RAWINPUTDEVICE {
+        usUsagePage: 1, usUsage: 6,
+        dwFlags: if enabled { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if enabled { hwnd } else { HWND::default() },
+    };
+    unsafe { RegisterRawInputDevices(&[raw], size_of::<RAWINPUTDEVICE>() as u32) }
+}
+
+pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> {
+    let signals = state.lock().unwrap().signals.clone();
+    SIGNALS.with(|s| { let _ = s.set(signals.clone()); });
+    STATE.with(|s| { let _ = s.set(state.clone()); });
     unsafe {
+        // Power and display broadcasts require a top-level window. Keep it invisible.
+        let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+        let class = WNDCLASSW {
+            hInstance: instance, lpfnWndProc: Some(window_proc),
+            lpszClassName: w!("Glider.Input.2"), ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 { return Err(windows::core::Error::from_win32()); }
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE::default(), w!("STATIC"), w!("Glider Input"), WINDOW_STYLE::default(),
-            0, 0, 0, 0, HWND_MESSAGE, HMENU::default(), HINSTANCE::default(), None,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.lpszClassName, w!("Glider Input"), WS_POPUP,
+            0, 0, 0, 0, HWND::default(), HMENU::default(), instance, None,
         )?;
         let target = RAWINPUTDEVICE {
             usUsagePage: DIGITIZER, usUsage: PAD,
             dwFlags: RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, hwndTarget: hwnd,
         };
-        RegisterRawInputDevices(&[target], size_of::<RAWINPUTDEVICE>() as u32)?;
-        let mut device = None;
+        // Session services can still be starting at sign-in. Pump messages
+        // while waiting, and register no input until monitoring is active.
+        let mut registered = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok();
+        if registered {
+            RegisterRawInputDevices(&[target], size_of::<RAWINPUTDEVICE>() as u32)?;
+        } else {
+            state.lock().unwrap().view.status = "Waiting for Windows session services";
+        }
+        if SetTimer(hwnd, 1, if registered { 50 } else { 1000 }, None) == 0 {
+            return Err(windows::core::Error::from_win32());
+        }
+        let mut hud = hud::Hud::new().ok();
+        let mut hook = None;
+        let mut keys = false;
+        let mut checked = None;
+        let mut isolated = false;
+        let mut device: Option<Device> = None;
+        let mut epoch = signals.epoch();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
-            match msg.message {
-                WM_INPUT_DEVICE_CHANGE => {
-                    device = None;
-                    receive(Err("Waiting for touch"));
+            if !registered {
+                if msg.message == WM_TIMER && WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok() {
+                    registered = true;
+                    RegisterRawInputDevices(&[target], size_of::<RAWINPUTDEVICE>() as u32)?;
+                    if SetTimer(hwnd, 1, 50, None) == 0 { return Err(windows::core::Error::from_win32()); }
+                    state.lock().unwrap().view.status = "Waiting for touch";
                 }
-                WM_INPUT => {
-                    if packet(msg.lParam.0, &mut device, &mut |frame| receive(Ok(frame))).is_none() {
-                        device = None;
-                        receive(Err("Unreadable touchpad report"));
+                DispatchMessageW(&msg);
+                continue;
+            }
+            let current = signals.epoch();
+            if current != epoch {
+                epoch = current;
+                device = None;
+                checked = None;
+                hook = None;
+                state.lock().unwrap().view.hold_available = false;
+            }
+            if msg.message == WM_INPUT && !Signals::paused(epoch) && signals.fresh(msg.time) {
+                if packet(msg.lParam.0, &mut device, &state, &wake, epoch).is_none() {
+                    device = None;
+                    state.lock().unwrap().receive(Err("Unreadable touchpad report"), Instant::now());
+                }
+            } else if msg.message == WM_TIMER {
+                let (settings, live, indicator) = {
+                    let mut runtime = state.lock().unwrap();
+                    let now = Instant::now();
+                    runtime.poll(now);
+                    (runtime.view.settings, runtime.view.live, runtime.indicator(now))
+                };
+                if let Some(hud) = &mut hud { hud.update(indicator); }
+                let need_keys = !Signals::paused(epoch) && (settings.typing_ms > 0 || (live && settings.hold));
+                if need_keys != keys {
+                    if keyboard(hwnd, need_keys).is_ok() {
+                        keys = need_keys;
+                    } else {
+                        state.lock().unwrap().view.error = Some("Keyboard activity unavailable.");
                     }
                 }
-                _ => {}
+                let handle = device.as_ref().map(|d| d.handle);
+                if handle != checked {
+                    checked = handle;
+                    isolated = handle.is_some_and(pointer::isolated);
+                }
+                let want_hook = live && settings.hold && isolated && keys && handle.is_some();
+                if !want_hook {
+                    hook = None;
+                } else if hook.is_none() {
+                    hook = pointer::Hook::install(instance);
+                    if hook.is_none() { isolated = false; }
+                }
+                state.lock().unwrap().view.hold_available = isolated && handle.is_some()
+                    && (!live || !settings.hold || hook.is_some());
             }
             DispatchMessageW(&msg);
         }
+        drop(hook);
+        if keys { let _ = keyboard(hwnd, false); }
+        if registered { let _ = WTSUnRegisterSessionNotification(hwnd); }
+        let _ = KillTimer(hwnd, 1);
+        let _ = DestroyWindow(hwnd);
     }
     Ok(())
 }
@@ -253,11 +382,36 @@ mod tests {
         assert!(b.finish().is_none());
         b.begin(0).unwrap();
         b.remaining -= 1;
-        assert!(!b.finish().unwrap().blocked);
+        assert!(b.finish().unwrap().blocked);
         b.begin(2).unwrap();
         b.begin(1).unwrap();
         b.remaining -= 1;
         assert!(b.finish().unwrap().blocked);
         assert!(b.begin(11).is_none());
+    }
+
+    #[test]
+    fn an_interrupted_batch_cannot_turn_into_a_new_single_swipe() {
+        let mut b = Batch::default();
+        b.begin(2).unwrap();
+        b.remaining -= 1;
+        b.begin(1).unwrap();
+        b.remaining -= 1;
+        assert!(b.finish().unwrap().blocked);
+        b.begin(0).unwrap();
+        assert!(!b.finish().unwrap().blocked);
+        b.begin(1).unwrap();
+        b.remaining -= 1;
+        assert!(!b.finish().unwrap().blocked);
+    }
+
+    #[test]
+    fn notification_codes_are_scoped_to_their_message() {
+        assert!(matches!(event(WM_POWERBROADCAST, PBT_APMSUSPEND), Some(Event::Suspend)));
+        assert!(matches!(event(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC), Some(Event::Resume)));
+        assert!(matches!(event(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK), Some(Event::Lock)));
+        assert!(matches!(event(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK), Some(Event::Unlock)));
+        assert!(matches!(event(WM_DISPLAYCHANGE, 32), Some(Event::Display)));
+        assert!(event(WM_INPUT, WTS_SESSION_LOCK).is_none());
     }
 }

@@ -5,6 +5,11 @@ export type Settings = Record<Edge, Action> & {
   width: number
   sensitivity: number
   reverse: boolean
+  startup: boolean
+  remember_live: boolean
+  indicator: boolean
+  hold: boolean
+  typing_ms: number
 }
 export type Snapshot = {
   settings: Settings
@@ -12,6 +17,9 @@ export type Snapshot = {
   status: string
   volume: number | null
   brightness: number | null
+  muted: boolean
+  hold_available: boolean
+  recovery: boolean
   edge: Edge | null
   touches: Point[]
   error: string | null
@@ -19,10 +27,12 @@ export type Snapshot = {
 
 export const defaults: Settings = {
   left: 'volume', right: 'brightness', width: 12, sensitivity: 3, reverse: false,
+  startup: false, remember_live: false, indicator: true, hold: false, typing_ms: 0,
 }
 export const initial: Snapshot = {
   settings: defaults, live: false, status: 'Waiting for touch',
   volume: 50, brightness: 50, edge: null, touches: [], error: null,
+  muted: false, hold_available: false, recovery: false,
 }
 
 export function swap(settings: Settings): Settings {
@@ -31,7 +41,9 @@ export function swap(settings: Settings): Settings {
 
 export function sameSettings(a: Settings, b: Settings): boolean {
   return a.left === b.left && a.right === b.right && a.reverse === b.reverse &&
-    a.width === b.width && a.sensitivity === b.sensitivity
+    a.width === b.width && a.sensitivity === b.sensitivity && a.startup === b.startup &&
+    a.remember_live === b.remember_live && a.indicator === b.indicator &&
+    a.hold === b.hold && a.typing_ms === b.typing_ms
 }
 
 // The standalone browser demo has no IPC access. Desktop gestures run entirely in Rust.

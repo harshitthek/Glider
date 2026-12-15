@@ -194,6 +194,32 @@ dialog::backdrop { background: #1718125e; backdrop-filter: blur(4px) }
 .dialog-heading { justify-content: space-between }
 dialog h2 { font-size: 21px; letter-spacing: -.6px }
 dialog p { line-height: 1.55 }
+.preferences { width: min(465px,94vw); max-height: 92vh; padding: 0 23px }
+.preferences .dialog-heading,.preferences .buttons {
+  position: sticky; background: inherit; z-index: 1; padding: 16px 0;
+}
+.preferences .dialog-heading { top: 0 }
+.preferences .buttons { bottom: 0; justify-content: end; border-top: 1px solid var(--line) }
+.preference {
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 14px;
+  white-space: normal; padding: 14px 0; font-weight: 600; border-top: 1px solid var(--line);
+}
+.preference small { display: block; font-size: 13px; font-weight: 400; color: var(--sub); margin-top: 3px }
+.preferences input:disabled { opacity: .45; cursor: default }
+.preferences .quiet { grid-template-columns: 1fr; gap: 10px }
+.quiet output { float: right; font: 14px var(--mono) }
+.preferences [role=alert] { color: #993400; font-size: 13px }
+@media (max-height: 615px) {
+  .preferences { width: min(535px,94vw); max-height: 96vh }
+  .preferences .dialog-heading,.preferences .buttons { padding: 10px 0 }
+  .preferences .preference { padding: 8px 0 }
+  .preferences .quiet { gap: 5px }
+  .preferences small { margin-top: 1px; line-height: 1.25 }
+}
+@media (forced-colors: active) {
+  .direction input,.quiet input { appearance: auto }
+  .direction input::after { display: none }
+}
 summary { font-weight: 600; cursor: pointer }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-select: text }
 @media (max-width: 780px) {

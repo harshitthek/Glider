@@ -1,4 +1,4 @@
-import { ArrowLeftRight, ChevronDown, CircleSlash, Sun, Volume2 } from 'lucide-react'
+import { ArrowLeftRight, ChevronDown, CircleSlash, Sun, Volume2, VolumeX } from 'lucide-react'
 import { swap, type Settings, type Edge, type Action, type Snapshot } from './model'
 
 const actions = {
@@ -18,12 +18,13 @@ export function Channel({ edge, view, settings, update, locked }: Props & {
   edge: Edge; view: Snapshot
 }) {
   const action = settings[edge]
-  const Icon = actions[action].icon
+  const muted = action === 'volume' && view.muted
+  const Icon = muted ? VolumeX : actions[action].icon
   const value = action === 'off' ? null : view[action]
   const side = edge === 'left' ? 'Left edge' : 'Right edge'
   return <section aria-label={side + ' control'}
     className={'channel ' + edge + (view.edge === edge ? ' engaged' : '')}>
-    <h2>{side}</h2>
+    <h2>{muted ? 'Muted' : side}</h2>
     <div className="display">
       <Icon aria-hidden size={31} strokeWidth={1.85} />
       <output aria-label={side + ' level'} aria-live="off">

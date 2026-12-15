@@ -2,9 +2,14 @@ mod delivery;
 
 use delivery::{Delivery, Ticket, WRITE_INTERVAL};
 use crate::gesture::{Action, Cancel, Edge, Frame, Gesture, Settings, Touch};
+use crate::lifecycle::Signals;
+use crate::output::Outcome;
+use crate::input::hud::Indicator;
 use serde::Serialize;
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const INPUT_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Serialize)]
 pub struct Snapshot {
@@ -15,6 +20,9 @@ pub struct Snapshot {
     pub edge: Option<Edge>,
     pub volume: Option<i32>,
     pub brightness: Option<i32>,
+    pub muted: bool,
+    pub hold_available: bool,
+    pub recovery: bool,
     pub error: Option<&'static str>,
 }
 
@@ -23,6 +31,7 @@ impl Default for Snapshot {
         Self {
             settings: Settings::default(), live: false, status: "Waiting for touch",
             touches: vec![], edge: None, volume: Some(50), brightness: Some(50), error: None,
+            muted: false, hold_available: false, recovery: false,
         }
     }
 }
@@ -42,39 +51,108 @@ pub struct Runtime {
     pub view: Snapshot,
     gesture: Gesture,
     delivery: Delivery,
+    pub signals: Arc<Signals>,
+    epoch: u64,
+    last_report: Option<Instant>,
+    last_key: Option<Instant>,
+    indicator: Option<(Instant, Indicator)>,
 }
 
 pub type Shared = Arc<Mutex<Runtime>>;
 
 impl Runtime {
-    pub fn configure(&mut self, settings: Settings, live: bool) {
+    fn cancel(&mut self, until_lift: bool) {
         self.delivery.reset();
-        if self.gesture.edge().is_some() || !self.view.touches.is_empty() {
-            self.gesture = Gesture::Ignored(Cancel::Reset);
+        self.gesture = if until_lift { Gesture::Ignored(Cancel::Reset) } else { Gesture::Idle };
+        self.view.touches.clear();
+        self.view.edge = None;
+        self.indicator = None;
+        self.last_report = None;
+    }
+
+    pub fn poll(&mut self, now: Instant) {
+        let epoch = self.signals.epoch();
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.cancel(true);
+            self.view.status = if Signals::paused(epoch) { "Input paused" } else { "Lift to resume" };
+            self.view.error = None;
+            if self.view.live {
+                self.view.volume = None;
+                self.view.brightness = None;
+                self.view.muted = false;
+            }
         }
+        if self.timed_out(now) {
+            self.cancel(true);
+            self.view.status = "Lift to resume";
+        }
+    }
+
+    fn timed_out(&self, now: Instant) -> bool {
+        self.last_report.is_some_and(|time| now.duration_since(time) >= INPUT_TIMEOUT)
+    }
+
+    pub fn holding(&self, now: Instant) -> bool {
+        self.view.live && self.view.settings.hold && self.view.hold_available
+            && self.epoch == self.signals.epoch() && !self.timed_out(now)
+            && matches!(self.gesture, Gesture::Tracking { active: true, .. })
+    }
+
+    pub fn key(&mut self, escape: bool, now: Instant) {
+        if self.view.settings.typing_ms > 0 {
+            self.last_key = Some(now);
+        }
+        if escape && self.gesture.edge().is_some() {
+            self.cancel(true);
+        }
+    }
+
+    pub fn indicator(&self, now: Instant) -> Option<Indicator> {
+        let (shown, value) = self.indicator?;
+        (self.view.live && self.view.settings.indicator &&
+            now.duration_since(shown) < Duration::from_millis(1200)).then_some(value)
+    }
+
+    pub fn configure(&mut self, settings: Settings, live: bool) {
+        self.cancel(!matches!(self.gesture, Gesture::Idle));
         if live != self.view.live {
             self.view.volume = (!live).then_some(50);
             self.view.brightness = (!live).then_some(50);
+            self.view.muted = false;
         }
-        self.view.edge = None;
+        if settings.typing_ms == 0 { self.last_key = None; }
         self.view.error = None;
         self.view.settings = settings;
         self.view.live = live;
     }
 
-    fn receive(&mut self, input: Result<Frame, &'static str>, now: Instant) -> bool {
+    pub fn receive(&mut self, input: Result<Frame, &'static str>, now: Instant) -> bool {
+        self.receive_in_epoch(input, self.signals.epoch(), now)
+    }
+
+    pub fn receive_frame(&mut self, frame: Frame, epoch: u64, now: Instant) -> bool {
+        self.receive_in_epoch(Ok(frame), epoch, now)
+    }
+
+    fn receive_in_epoch(&mut self, input: Result<Frame, &'static str>, epoch: u64, now: Instant) -> bool {
+        self.poll(now);
+        if self.epoch != epoch || Signals::paused(self.epoch) { return false; }
         let frame = match input {
             Ok(frame) => frame,
             Err(message) => {
-                self.delivery.reset();
-                self.gesture = Gesture::Ignored(Cancel::Reset);
+                self.cancel(true);
                 self.view.status = message;
-                self.view.touches.clear();
-                self.view.edge = None;
                 return false;
             }
         };
         self.view.status = "Touchpad connected";
+        self.last_report = (!frame.touches.is_empty()).then_some(now);
+        if matches!(self.gesture, Gesture::Idle) && !frame.touches.is_empty() &&
+            self.last_key.is_some_and(|t| now.duration_since(t) <
+                Duration::from_millis(self.view.settings.typing_ms.into())) {
+            self.gesture = Gesture::Ignored(Cancel::Typing);
+        }
         let change = self.gesture.advance(&frame, self.view.settings);
         self.view.touches = frame.touches;
         self.view.edge = self.gesture.edge();
@@ -82,6 +160,7 @@ impl Runtime {
             Gesture::Idle => self.delivery.end(false),
             Gesture::Ignored(reason) => {
                 self.delivery.end(true);
+                self.indicator = None;
                 if reason == Cancel::InvalidPosition {
                     self.view.touches.clear();
                 }
@@ -103,14 +182,40 @@ impl Runtime {
         true
     }
 
-    fn finish(&mut self, ticket: Ticket, level: Option<i32>) {
-        if !self.delivery.finish(ticket, level.is_some()) {
+    fn target(&mut self, ticket: Ticket, start: i32, muted: bool, now: Instant) -> Option<i32> {
+        self.poll(now);
+        let value = self.delivery.target(ticket, start, now)?;
+        self.indicator = Some((now, Indicator::pending(ticket.action, value, muted)));
+        Some(value)
+    }
+
+    fn can_write(&mut self, ticket: Ticket, now: Instant) -> bool {
+        self.poll(now);
+        self.view.live && self.delivery.can_write(ticket, now)
+    }
+
+    fn complete(&mut self, ticket: Ticket, outcome: Outcome, now: Instant) {
+        self.poll(now);
+        if !self.delivery.finish(ticket, outcome != Outcome::Failed) {
             return;
         }
-        *self.view.level(ticket.action) = level;
-        self.view.error = match (level, ticket.action) {
-            (None, Action::Brightness) => Some("Could not set brightness on the built-in display."),
-            (None, _) => Some("Could not adjust the default audio output."),
+        if outcome == Outcome::Skipped {
+            self.indicator = None;
+            return;
+        }
+        let result = match outcome {
+            Outcome::Confirmed(level, muted) => Some((level, muted)),
+            _ => None,
+        };
+        if ticket.action == Action::Volume {
+            self.view.muted = result.is_some_and(|(_, muted)| muted);
+        }
+        self.indicator = Some((now, Indicator::confirmed(ticket.action, result)));
+        *self.view.level(ticket.action) = result.map(|(level, _)| level);
+        self.view.error = match (outcome, ticket.action) {
+            (Outcome::Unverified, _) => Some("Change applied. Windows did not report the new level."),
+            (Outcome::Failed, Action::Brightness) => Some("Could not set brightness on the built-in display."),
+            (Outcome::Failed, _) => Some("Could not adjust the default audio output."),
             _ => None,
         };
     }
@@ -121,27 +226,24 @@ pub fn start(shared: Shared) {
     let (wake, ready) = mpsc::sync_channel::<()>(1);
     let control = shared.clone();
     std::thread::spawn(move || {
-        let mut outputs = crate::output::Outputs::new();
+        let signals = control.lock().unwrap().signals.clone();
+        let mut outputs = crate::output::Outputs::new(signals);
         while ready.recv().is_ok() {
             loop {
                 let next = control.lock().unwrap().delivery.next(Instant::now());
                 let Some(ticket) = next else { break };
-                let level = outputs.as_mut().and_then(|output| {
-                    output.adjust(ticket.action, |start| {
-                        control.lock().unwrap().delivery.target(ticket, start, Instant::now())
-                    })
+                let outcome = outputs.as_mut().map_or(Outcome::Failed, |output| {
+                    output.adjust(ticket.action,
+                        |start, muted| control.lock().unwrap().target(ticket, start, muted, Instant::now()),
+                        || control.lock().unwrap().can_write(ticket, Instant::now()))
                 });
-                control.lock().unwrap().finish(ticket, level);
+                control.lock().unwrap().complete(ticket, outcome, Instant::now());
                 std::thread::sleep(WRITE_INTERVAL);
             }
         }
     });
     std::thread::spawn(move || {
-        let _ = crate::input::listen(|frame| {
-            if shared.lock().unwrap().receive(frame, Instant::now()) {
-                let _ = wake.try_send(());
-            }
-        });
+        let _ = crate::input::listen(shared.clone(), wake);
         shared.lock().unwrap().receive(Err("Touchpad input unavailable"), Instant::now());
     });
 }
