@@ -344,7 +344,6 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
                     hook = None;
                 } else if hook.is_none() {
                     hook = pointer::Hook::install(instance);
-                    if hook.is_none() { isolated = false; }
                 }
                 state.lock().unwrap().view.hold_available = isolated && handle.is_some()
                     && (!live || !settings.hold || hook.is_some());

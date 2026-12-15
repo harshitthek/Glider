@@ -37,14 +37,21 @@ fn startup(app: &AppHandle, enable: bool) -> Result<(), String> {
 fn save_settings(
     settings: Settings, recover: bool, app: AppHandle, state: State<'_, Shared>, file: State<'_, Config>,
 ) -> Result<Snapshot, String> {
-    let _write = file.lock.lock().unwrap();
+    let mut sign_in = file.lock.lock().unwrap();
     let previous = state.lock().unwrap().view.clone();
     if previous.recovery && !recover { return Err("Confirm settings recovery first.".into()); }
     if !settings.valid() { return Err("Gesture settings are out of range.".into()); }
-    let changed = settings.startup != previous.settings.startup;
-    if changed { startup(&app, settings.startup)?; }
-    if let Err(error) = file.save(settings, previous.live, recover && previous.recovery) {
-        if changed { startup(&app, previous.settings.startup)?; }
+    if let Err(error) = sign_in.save(
+        settings.startup, |enabled| startup(&app, enabled),
+        || app.autolaunch().is_enabled().ok(),
+        || file.save(settings, previous.live, recover && previous.recovery),
+    ) {
+        let mut guard = state.lock().unwrap();
+        if let Some(enabled) = sign_in.enabled {
+            guard.view.settings.startup = enabled;
+        } else {
+            guard.view.error = Some("Sign-in startup is unknown. Apply settings to retry.");
+        }
         return Err(error);
     }
     let mut guard = state.lock().unwrap();
@@ -91,7 +98,10 @@ fn main() {
                     guard.view.recovery = true;
                 }
                 match app.autolaunch().is_enabled() {
-                    Ok(enabled) => guard.view.settings.startup = enabled,
+                    Ok(enabled) => {
+                        file.lock.lock().unwrap().enabled = Some(enabled);
+                        guard.view.settings.startup = enabled;
+                    }
                     Err(_) => {
                         let settings = guard.view.settings;
                         guard.configure(settings, false);

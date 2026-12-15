@@ -62,8 +62,13 @@ h1 svg { fill: var(--signal) }
 }
 .channel { display: grid; justify-items: center; align-content: center; gap: clamp(18px,3.7vh,36px) }
 .channel h2 {
+  position: relative; text-align: center;
   font: 600 12px/1.2 "Bahnschrift",Arial,sans-serif; color: var(--sub);
   text-transform: uppercase; letter-spacing: 1.9px; text-shadow: 0 1px #fff;
+}
+.channel h2 span {
+  position: absolute; left: 0; right: 0; top: 100%; font-size: 11px;
+  text-transform: none; letter-spacing: .3px;
 }
 .display { display: grid; justify-items: center; gap: 10px }
 .display svg { filter: drop-shadow(0 1px 0 #fff) }
@@ -255,6 +260,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-sele
   .channel { gap: 10px }
   .channel output { font-size: 34px }
   .channel h2 { font-size: 11px }
+  .channel h2 span { position: static; margin-left: 6px }
   .display { display: flex; gap: 8px }
   .display svg { width: 20px }
   .tuning { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 21px 25px; padding: 22px 0 17px }

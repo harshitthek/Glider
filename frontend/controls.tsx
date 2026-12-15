@@ -24,7 +24,7 @@ export function Channel({ edge, view, settings, update, locked }: Props & {
   const side = edge === 'left' ? 'Left edge' : 'Right edge'
   return <section aria-label={side + ' control'}
     className={'channel ' + edge + (view.edge === edge ? ' engaged' : '')}>
-    <h2>{muted ? 'Muted' : side}</h2>
+    <h2>{side}{muted && <span>Muted</span>}</h2>
     <div className="display">
       <Icon aria-hidden size={31} strokeWidth={1.85} />
       <output aria-label={side + ' level'} aria-live="off">

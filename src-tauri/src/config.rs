@@ -1,10 +1,62 @@
 use crate::gesture::Settings;
 use serde::{Deserialize, Serialize};
-use std::{fs, io::{ErrorKind, Write}, path::PathBuf, sync::Mutex};
+use std::{fs, io::{self, ErrorKind, Write}, path::{Path, PathBuf}, sync::Mutex};
 
 pub struct Config {
     path: PathBuf,
-    pub lock: Mutex<()>,
+    pub lock: Mutex<Startup>,
+}
+
+// The same lock serializes sign-in changes, settings replacement and tray pause.
+#[derive(Default)]
+pub struct Startup {
+    pub enabled: Option<bool>,
+}
+
+impl Startup {
+    pub fn save(
+        &mut self, requested: bool, update: impl Fn(bool) -> Result<(), String>,
+        inspect: impl FnOnce() -> Option<bool>, persist: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.enabled == Some(requested) { return persist(); }
+        let previous = self.enabled;
+        update(requested)?;
+        self.enabled = Some(requested);
+        if let Err(error) = persist() {
+            let Some(prior) = previous else {
+                return Err(format!("{error} The sign-in change was applied, but the old state was unknown."));
+            };
+            if let Err(rollback) = update(prior) {
+                self.enabled = inspect();
+                return Err(format!("{error} Could not restore sign-in startup. {rollback}"));
+            }
+            self.enabled = Some(prior);
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+fn create_backup(path: &Path, original: &[u8], write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> Result<(), String> {
+    match fs::File::create_new(path) {
+        Ok(mut file) => {
+            if let Err(error) = write(&mut file) {
+                drop(file);
+                if let Err(cleanup) = fs::remove_file(path) {
+                    return Err(format!("Could not back up settings: {error}. Could not remove partial backup: {cleanup}"));
+                }
+                return Err(format!("Could not back up settings: {error}"));
+            }
+        }
+        // A previous attempt may have backed up this file but failed to replace it.
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            if fs::read(path).ok().as_deref() != Some(original) {
+                return Err("Move the previous settings.json.backup before recovery.".into());
+            }
+        }
+        Err(e) => return Err(format!("Could not back up settings: {e}")),
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -30,7 +82,7 @@ fn decode(bytes: &[u8]) -> Option<(Settings, bool)> {
 
 impl Config {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, lock: Mutex::new(()) }
+        Self { path, lock: Mutex::default() }
     }
 
     pub fn load(&self) -> Option<(Settings, bool)> {
@@ -55,17 +107,7 @@ impl Config {
         if prior.is_none() {
             let backup = path.with_extension("json.backup");
             let original = fs::read(path).map_err(|e| format!("Could not read settings: {e}"))?;
-            match fs::File::create_new(&backup) {
-                Ok(mut file) => file.write_all(&original)
-                    .map_err(|e| format!("Could not back up settings: {e}"))?,
-                // A previous attempt may have backed up this file but failed to replace it.
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    if fs::read(&backup).ok().as_ref() != Some(&original) {
-                        return Err("Move the previous settings.json.backup before recovery.".into());
-                    }
-                }
-                Err(e) => return Err(format!("Could not back up settings: {e}")),
-            }
+            create_backup(&backup, &original, |file| file.write_all(&original))?;
         }
         let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
         fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
@@ -76,6 +118,41 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollback_failure_rechecks_startup_and_retries_if_unknown() {
+        for actual in [Some(true), Some(false), None] {
+            let mut startup = Startup { enabled: Some(false) };
+            let error = startup.save(true, |on| {
+                if on { Ok(()) } else { Err("denied".into()) }
+            }, || actual, || Err("disk full".into())).unwrap_err();
+            assert!(error.contains("disk full") && error.contains("denied"));
+            assert_eq!(startup.enabled, actual);
+            let called = std::cell::Cell::new(false);
+            startup.save(false, |on| {
+                assert!(!on);
+                called.set(true);
+                Ok(())
+            }, || panic!("no rollback expected"), || Ok(())).unwrap();
+            assert_eq!(called.get(), actual != Some(false));
+            assert_eq!(startup.enabled, Some(false));
+        }
+    }
+
+    #[test]
+    fn partial_backup_is_removed_and_a_completed_backup_is_never_overwritten() {
+        let path = std::env::temp_dir().join(format!("glider-partial-{}.backup", std::process::id()));
+        let error = create_backup(&path, b"original", |file| {
+            file.write_all(b"orig")?;
+            Err(io::Error::other("disk full"))
+        }).unwrap_err();
+        assert!(error.contains("disk full"));
+        assert!(!path.exists());
+        create_backup(&path, b"original", |file| file.write_all(b"original")).unwrap();
+        assert!(create_backup(&path, b"other", |_| panic!("must not write")).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn recovery_retries_only_against_the_same_backup() {
