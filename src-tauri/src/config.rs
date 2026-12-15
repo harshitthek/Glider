@@ -97,7 +97,7 @@ impl Config {
         if !settings.valid() { return Err("Gesture settings are out of range.".into()); }
         let prior = self.load();
         if prior.is_none() && !recover {
-            return Err("Settings changed on disk. Restart Glider to review them.".into());
+            return Err("Settings changed on disk. Restart Gliscor to review them.".into());
         }
         let record = Record { version: 2, settings, live: settings.remember_live && live };
         let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
@@ -118,6 +118,20 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applying_sign_in_off_then_on_replaces_the_legacy_program() {
+        let mut startup = Startup { enabled: Some(true) };
+        let command = std::cell::Cell::new(Some("Glider.exe"));
+        for requested in [false, true] {
+            startup.save(requested, |enabled| {
+                command.set(enabled.then_some("Gliscor.exe"));
+                Ok(())
+            }, || panic!("no rollback expected"), || Ok(())).unwrap();
+            assert_eq!(command.get(), requested.then_some("Gliscor.exe"));
+            assert_eq!(startup.enabled, Some(requested));
+        }
+    }
 
     #[test]
     fn rollback_failure_rechecks_startup_and_retries_if_unknown() {
@@ -141,7 +155,7 @@ mod tests {
 
     #[test]
     fn partial_backup_is_removed_and_a_completed_backup_is_never_overwritten() {
-        let path = std::env::temp_dir().join(format!("glider-partial-{}.backup", std::process::id()));
+        let path = std::env::temp_dir().join(format!("gliscor-partial-{}.backup", std::process::id()));
         let error = create_backup(&path, b"original", |file| {
             file.write_all(b"orig")?;
             Err(io::Error::other("disk full"))
@@ -156,7 +170,7 @@ mod tests {
 
     #[test]
     fn recovery_retries_only_against_the_same_backup() {
-        let root = std::env::temp_dir().join(format!("glider-recovery-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("gliscor-recovery-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let config = Config::new(root.join("settings.json"));
         let backup = root.join("settings.json.backup");

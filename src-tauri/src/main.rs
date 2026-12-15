@@ -85,7 +85,16 @@ fn set_live(live: bool, state: State<'_, Shared>, file: State<'_, Config>) -> Re
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .plugin(tauri_plugin_autostart::Builder::new().build())
+        // Keep the original Windows startup entry so upgrades can disable or
+        // replace the old executable without registering two listeners.
+        .plugin(tauri_plugin_autostart::Builder::new().app_name("Glider").build())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                if let Some(state) = window.try_state::<Shared>() {
+                    state.lock().unwrap().refresh_levels();
+                }
+            }
+        })
         .setup(|app| {
             let path = app.path().app_config_dir()?.join("settings.json");
             let file = Config::new(path);
@@ -111,13 +120,13 @@ fn main() {
             }
             app.manage(file);
             app.manage(state.clone());
-            let open = MenuItemBuilder::with_id("show", "Show Glider").build(app)?;
+            let open = MenuItemBuilder::with_id("show", "Show Gliscor").build(app)?;
             let pause = MenuItemBuilder::with_id("pause", "Switch to preview").build(app)?;
-            let quit = MenuItemBuilder::with_id("quit", "Quit Glider").build(app)?;
+            let quit = MenuItemBuilder::with_id("quit", "Quit Gliscor").build(app)?;
             let menu = MenuBuilder::new(app).items(&[&open, &pause, &quit]).build()?;
             TrayIconBuilder::new()
-                .icon(app.default_window_icon().expect("Glider icon").clone())
-                .tooltip("Glider")
+                .icon(app.default_window_icon().expect("Gliscor icon").clone())
+                .tooltip("Gliscor")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show(app),
@@ -131,5 +140,5 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, save_settings, set_live])
         .run(tauri::generate_context!())
-        .expect("Glider could not start");
+        .expect("Gliscor could not start");
 }

@@ -1,5 +1,6 @@
 //! Panel WMI calls adapted from Margin's brightness.rs. See THIRD-PARTY-NOTICES.txt.
 mod audio;
+pub mod monitor;
 
 use crate::{gesture::Action, lifecycle::Signals};
 use std::sync::Arc;
@@ -182,7 +183,7 @@ impl Wmi {
             class.GetMethod(w!("WmiSetBrightness"), 0, &mut signature, std::ptr::null_mut())?;
             let params = signature.ok_or_else(windows::core::Error::empty)?.SpawnInstance(0)?;
             params.Put(w!("Timeout"), 0, &VARIANT::from(0i32), 0)?;
-            params.Put(w!("Brightness"), 0, &VARIANT::from(value.clamp(0, 100)), 0)?;
+            params.Put(w!("Brightness"), 0, &VARIANT::from(value.clamp(0, 100) as u8), 0)?;
             let mut output: Option<IWbemClassObject> = None;
             // Preparing the WMI call can block. Revalidate after all lookups.
             if !allowed() { return Ok(false); }

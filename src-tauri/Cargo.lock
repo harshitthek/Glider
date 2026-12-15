@@ -1274,7 +1274,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "glider"
+name = "gliscor"
 version = "0.2.0"
 dependencies = [
  "serde",

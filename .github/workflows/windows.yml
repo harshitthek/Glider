@@ -54,7 +54,7 @@ jobs:
         run: npm run tauri -- icon frontend/mark.svg
       - name: Select the Windows Rust toolchain
         run: rustup default stable-x86_64-pc-windows-msvc
-      - name: Build Glider
+      - name: Build Gliscor
         run: npm run tauri -- build --no-bundle -- --locked
       - name: Lint the Windows backend and tests
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --release --locked --all-targets --features tauri/custom-protocol -- -D clippy::correctness
@@ -65,16 +65,16 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path portable
-          Copy-Item -LiteralPath src-tauri/target/release/glider.exe -Destination portable/Glider.exe
+          Copy-Item -LiteralPath src-tauri/target/release/gliscor.exe -Destination portable/Gliscor.exe
           $expected = (Get-Content -Raw package.json | ConvertFrom-Json).version
-          $actual = (Get-Item portable/Glider.exe).VersionInfo.ProductVersion
+          $actual = (Get-Item portable/Gliscor.exe).VersionInfo.ProductVersion
           if ($actual -cne $expected) { throw "Executable version $actual differs from $expected" }
           Copy-Item -LiteralPath THIRD-PARTY-NOTICES.txt, README.md -Destination portable/
-          (Get-FileHash portable/Glider.exe -Algorithm SHA256).Hash | Set-Content portable/SHA256.txt
+          (Get-FileHash portable/Gliscor.exe -Algorithm SHA256).Hash | Set-Content portable/SHA256.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
         with:
-          name: Glider-Windows-x64
+          name: Gliscor-Windows-x64
           path: portable/
           if-no-files-found: error
           retention-days: 14

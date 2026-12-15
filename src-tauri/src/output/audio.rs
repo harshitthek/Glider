@@ -35,6 +35,18 @@ pub(super) struct Audio {
     listener: IMMNotificationClient,
 }
 
+pub(super) fn read() -> Result<(i32, bool)> {
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(
+            &MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER,
+        )?;
+        let endpoint: Endpoints::IAudioEndpointVolume = devices
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)?.Activate(CLSCTX_ALL, None)?;
+        let value = (endpoint.GetMasterVolumeLevelScalar()? * 100.0).round() as i32;
+        Ok((value, endpoint.GetMute()?.as_bool()))
+    }
+}
+
 impl Audio {
     pub fn connect(signals: Arc<Signals>) -> Result<Self> {
         let listener: IMMNotificationClient = Changes { signals }.into();

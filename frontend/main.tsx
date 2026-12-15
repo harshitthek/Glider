@@ -6,6 +6,7 @@ import { Preferences } from './preferences'
 import { defaults, initial, sameSettings, type Settings, type Snapshot } from './model'
 import { Surface } from './surface'
 import { Channel, Controls } from './controls'
+import emblem from './mark.svg'
 import notices from '../THIRD-PARTY-NOTICES.txt?raw'
 import './style.css'
 
@@ -88,9 +89,7 @@ function App() {
   return <main>
     <header>
       <h1>
-        <svg width="40" height="30" viewBox="0 0 54 34" aria-hidden>
-          <path d="M0 26 17 0h10L10 26zm11 8L33 0h10L21 34zm16 0L44 8h10L37 34z" />
-        </svg>Glider
+        <img src={emblem} width="44" height="44" alt="" />Gliscor
       </h1>
       <span className={'status' + (connected ? ' connected' : '')}><i />{status}</span>
       {desktop && <div className="mode" role="group" aria-label="System controls">
@@ -106,7 +105,7 @@ function App() {
           setError('')
           preferences.current?.showModal()
         }}><Settings2 aria-hidden size={17} /></button>}
-      <button className="help" aria-label="About Glider" title="How to use Glider"
+      <button className="help" aria-label="About Gliscor" title="How to use Gliscor"
         onClick={() => dialog.current?.showModal()}>?</button>
     </header>
     <div className="instrument">
@@ -141,12 +140,14 @@ function App() {
         preferences.current?.close()
       }} />}
     <dialog ref={dialog} aria-labelledby="about-title">
-      <div className="dialog-heading"><h2 id="about-title">Using Glider</h2>
+      <div className="dialog-heading">
+        <img src={emblem} width="36" height="36" alt="" />
+        <h2 id="about-title">Using Gliscor</h2>
         <button className="help" aria-label="Close" onClick={() => dialog.current?.close()}><X size={16} /></button>
       </div>
       <p>Start with one finger inside an edge and slide up or down. A click or a second finger cancels the swipe until you lift. The pointer can still move.</p>
-      <p><b>Preview</b> lets you try gestures without changing Windows. Choose <b>Live</b> to control the default audio output and your laptop display. Each level appears after the first adjustment.</p>
-      <p>Minimize Glider to keep it running. Switch back to Preview from the tray, or close the window to quit. Windows settings can restore the previous mode at startup.</p>
+      <p><b>Preview</b> lets you try gestures without changing Windows. Choose <b>Live</b> to read and adjust the default audio output and your laptop display. A dash means Windows hasn’t reported a level.</p>
+      <p>Minimize Gliscor to keep it running. Switch back to Preview from the tray, or close the window to quit. Windows settings can restore the previous mode at startup.</p>
       <details><summary>Open source notices</summary><pre>{notices}</pre></details>
     </dialog>
   </main>

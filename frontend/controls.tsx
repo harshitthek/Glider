@@ -22,14 +22,21 @@ export function Channel({ edge, view, settings, update, locked }: Props & {
   const Icon = muted ? VolumeX : actions[action].icon
   const value = action === 'off' ? null : view[action]
   const side = edge === 'left' ? 'Left edge' : 'Right edge'
+  const checking = view.live && view.reading && action !== 'off' && value === null
+  // Announce state transitions without speaking every percentage during a swipe.
+  const announcement = !view.live || action === 'off' ? '' : checking
+    ? `Checking ${action}.`
+    : `${actions[action].label} reading ${value === null ? 'unavailable' : 'ready'}.`
   return <section aria-label={side + ' control'}
     className={'channel ' + edge + (view.edge === edge ? ' engaged' : '')}>
     <h2>{side}{muted && <span>Muted</span>}</h2>
     <div className="display">
       <Icon aria-hidden size={31} strokeWidth={1.85} />
       <output aria-label={side + ' level'} aria-live="off">
-        {value === null ? '—' : <>{value}<small>%</small></>}
+        {value === null ? (checking ? '…' : '—')
+          : <>{value}<small>%</small></>}
       </output>
+      <span className="level-status" role="status" aria-live="polite">{announcement}</span>
     </div>
     <label className="assignment">
       <select disabled={locked} value={action} aria-label={side}
