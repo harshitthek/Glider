@@ -58,7 +58,7 @@ export function Surface({ view, demo, change }: Props) {
       return
     }
     if (d.edge && (d.edge === 'left' ? x : 1 - x) > settings.width / 100 + 0.025) d.edge = null
-    const next = { ...view, touches: [{ x, y }], edge: d.edge }
+    const next = { ...view, touches: [{ id: e.pointerId, x, y }], edge: d.edge }
     const action = d.edge && settings[d.edge]
     if (action && action !== 'off') next[action] = d.move(d.y - y)
     change(next)
@@ -72,10 +72,10 @@ export function Surface({ view, demo, change }: Props) {
   const r = offset('right')
   const shift = (l + r) * 0.35
   const tilt = (r - l) * 0.09
-  const origin = touches[0]
+  const origin = touches.length === 1 ? touches[0] : null
   const percent = (v: number) => (v * 100).toFixed(1) + '%'
   return <div className="bezel">
-    <div className={'pad' + (demo ? ' demo' : '') + (origin ? ' tracking' : '')}
+    <div className={'pad' + (demo ? ' demo' : '') + (touches.length ? ' tracking' : '')}
       role="img" aria-label="Touchpad with two vertical edge controls"
       style={{ '--zone': settings.width + '%' } as CSSProperties}
       onPointerDown={pointer} onPointerMove={pointer} onPointerUp={pointer}
@@ -90,9 +90,9 @@ export function Surface({ view, demo, change }: Props) {
       <Rail view={view} side="left" />
       <Rail view={view} side="right" />
       {origin && <div className="scan" style={{ left: percent(origin.x), top: percent(origin.y) }} />}
-      {origin && <div className="coords">{touches.length > 1 ? 'Lift all fingers' :
-        'X ' + percent(origin.x) + '    Y ' + percent(origin.y)}</div>}
-      {touches.map((p, i) => <div key={i} className={'contact' + (edge ? ' on-edge' : '')}
+      {touches.length > 0 && <div className="coords">{origin
+        ? 'X ' + percent(origin.x) + '    Y ' + percent(origin.y) : 'Lift all fingers'}</div>}
+      {touches.map(p => <div key={p.id} className={'contact' + (edge ? ' on-edge' : '')}
         style={{ left: percent(p.x), top: percent(p.y) }} />)}
     </div>
   </div>

@@ -212,14 +212,10 @@ fn packet(msg: &MSG, device: &mut Option<Device>, state: &Shared, wake: &SyncSen
     let count = u32::from_ne_bytes(hid[4..8].try_into().ok()?) as usize;
     if length == 0 || count == 0 || count > (hid.len() - 8) / length { return None; }
     for report in hid[8..].chunks_exact_mut(length).take(count) {
-        if let Some(frame) = pad.read(report)? {
-            if state.lock().unwrap().receive_frame(frame, epoch, msg.time, Instant::now()) {
-                let _ = wake.try_send(());
-            }
-        } else if pad.batch.remaining > 0 {
-            // Never leave the previous single-finger swipe active while waiting
-            // for the next part of a multi-contact report.
-            state.lock().unwrap().receive(Ok(Frame { blocked: true, ..Frame::default() }), Instant::now());
+        let frame = pad.read(report)?;
+        if frame.is_none() && pad.batch.remaining == 0 { continue; }
+        if state.lock().unwrap().receive_report(frame, epoch, msg.time, Instant::now()) {
+            let _ = wake.try_send(());
         }
     }
     Some(())

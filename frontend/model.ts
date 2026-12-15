@@ -1,6 +1,6 @@
 export type Action = 'volume' | 'brightness' | 'off'
 export type Edge = 'left' | 'right'
-export type Point = { x: number; y: number }
+export type Point = { id: number; x: number; y: number }
 export type Settings = Record<Edge, Action> & {
   width: number
   sensitivity: number

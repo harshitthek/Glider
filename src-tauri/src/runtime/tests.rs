@@ -199,7 +199,7 @@ fn pre_change_lift_decoded_after_a_device_change_cannot_rearm_input() {
     let mut state = live_swipe(now);
     let old = state.signals.epoch();
     state.signals.notify(Event::Display);
-    state.receive_frame(Frame::default(), old, 0, now);
+    state.receive_report(Some(Frame::default()), old, 0, now);
     state.receive(Ok(touch(0.02, 0.75)), now);
     assert!(!state.receive(Ok(touch(0.02, 0.25)), now));
     assert!(state.delivery.next(now).is_none());
@@ -330,6 +330,66 @@ fn pointer_hold_requires_activation_live_and_an_isolated_pad() {
 }
 
 #[test]
+fn split_reports_publish_only_complete_sets_and_immediately_stop_live_output() {
+    let start = Instant::now();
+    for count in 2..=5u32 {
+        let mut state = live_swipe(start);
+        state.view.hold_available = true;
+        state.view.settings.hold = true;
+        assert!(state.holding(start));
+        let ticket = state.delivery.next(start).unwrap();
+        assert_eq!(state.target(ticket, 50, false, start), Some(56));
+        for cycle in 0..3u32 {
+            let previous = serde_json::to_value(&state.view.touches).unwrap();
+            for part in 1..count {
+                let ms = cycle * 10 + part;
+                let now = start + at(ms.into());
+                assert!(!state.receive_report(None, 0, ms, now));
+                assert_eq!(serde_json::to_value(&state.view.touches).unwrap(), previous);
+                assert!(state.view.edge.is_none() && !state.holding(now));
+                assert!(state.indicator(now).is_none());
+                assert!(!state.can_write(ticket, now));
+            }
+            let ms = cycle * 10 + count;
+            let frame = Frame {
+                blocked: true,
+                touches: (0..count).map(|id| Touch {
+                    id, x: id as f32 * 0.15, y: 0.5 + cycle as f32 * 0.05,
+                }).collect(),
+            };
+            assert!(!state.receive_report(Some(frame), 0, ms, start + at(ms.into())));
+            assert_eq!(state.view.touches.len(), count as usize);
+            let rendered = serde_json::to_value(&state.view.touches).unwrap();
+            for id in 0..count { assert_eq!(rendered[id as usize]["id"], id); }
+        }
+        assert!(!state.receive(Ok(touch(0.02, 0.4)), start + at(32)));
+        assert!(!state.receive(Ok(touch(0.02, 0.1)), start + at(33)));
+        assert!(state.delivery.next(start + at(33)).is_none());
+        state.receive(Ok(Frame::default()), start + at(34));
+        assert!(state.view.touches.is_empty());
+        state.receive(Ok(touch(0.02, 0.75)), start + at(35));
+        assert!(state.receive(Ok(touch(0.02, 0.25)), start + at(36)));
+    }
+}
+
+#[test]
+fn partial_reports_cannot_keep_stale_dots_alive_or_cancel_a_new_session() {
+    let now = Instant::now();
+    let mut state = live_swipe(now);
+    state.receive_report(None, 0, 249, now + at(249));
+    assert_eq!(state.view.touches.len(), 1);
+    state.receive_report(None, 0, 250, now + at(250));
+    assert!(state.view.touches.is_empty());
+    state.signals.notify(Event::Display);
+    state.receive(Ok(Frame::default()), now + at(251));
+    state.receive(Ok(touch(0.02, 0.75)), now + at(252));
+    assert!(state.receive(Ok(touch(0.02, 0.25)), now + at(253)));
+    assert!(!state.receive_report(None, 0, 254, now + at(254)));
+    assert_eq!(state.view.edge, Some(Edge::Left));
+    assert!(state.delivery.next(now + at(254)).is_some());
+}
+
+#[test]
 fn missing_lift_releases_even_if_output_is_blocked() {
     let now = Instant::now();
     let mut state = live_swipe(now);
@@ -361,17 +421,17 @@ fn quiet_period_blocks_only_new_contacts_until_lift() {
         state.key(false, key);
         // A delayed message pump drains both events at the same processing time.
         let now = start + at(1000);
-        state.receive_frame(touch(0.02, 0.75), 0, down, now);
+        state.receive_report(Some(touch(0.02, 0.75)), 0, down, now);
         state.key(false, down);
-        assert_eq!(state.receive_frame(touch(0.02, 0.25), 0, down + 50, now + at(50)), allowed);
+        assert_eq!(state.receive_report(Some(touch(0.02, 0.25)), 0, down + 50, now + at(50)), allowed);
         if !allowed {
             for offset in [200u32, 351] {
-                assert!(!state.receive_frame(touch(0.02, 0.15), 0, down + offset, now + at(offset.into())));
+                assert!(!state.receive_report(Some(touch(0.02, 0.15)), 0, down + offset, now + at(offset.into())));
                 assert!(matches!(state.gesture, Gesture::Ignored(Cancel::Typing)));
             }
-            state.receive_frame(Frame::default(), 0, down + 401, now + at(401));
-            state.receive_frame(touch(0.02, 0.75), 0, down + 402, now + at(402));
-            assert!(state.receive_frame(touch(0.02, 0.25), 0, down + 403, now + at(403)));
+            state.receive_report(Some(Frame::default()), 0, down + 401, now + at(401));
+            state.receive_report(Some(touch(0.02, 0.75)), 0, down + 402, now + at(402));
+            assert!(state.receive_report(Some(touch(0.02, 0.25)), 0, down + 403, now + at(403)));
         }
     }
 }

@@ -131,8 +131,21 @@ impl Runtime {
         self.receive_in_epoch(input, self.signals.epoch(), 0, now)
     }
 
-    pub fn receive_frame(&mut self, frame: Frame, epoch: u64, timestamp: u32, now: Instant) -> bool {
-        self.receive_in_epoch(Ok(frame), epoch, timestamp, now)
+    // A hybrid pad can split one frame over several reports. Cancel as soon
+    // as the second contact is known, but publish only complete contact sets.
+    pub fn receive_report(&mut self, frame: Option<Frame>, epoch: u64, timestamp: u32, now: Instant) -> bool {
+        if let Some(frame) = frame {
+            return self.receive_in_epoch(Ok(frame), epoch, timestamp, now);
+        }
+        self.poll(now);
+        if self.epoch != epoch || Signals::paused(self.epoch) { return false; }
+        self.gesture = Gesture::Ignored(Cancel::MultipleContacts);
+        self.delivery.end(true);
+        self.view.edge = None;
+        self.indicator = None;
+        // Only a complete frame refreshes the timeout. A missing continuation
+        // must still clear the last visible contacts after INPUT_TIMEOUT.
+        false
     }
 
     fn receive_in_epoch(&mut self, input: Result<Frame, &'static str>, epoch: u64, timestamp: u32, now: Instant) -> bool {

@@ -64,7 +64,6 @@ pub enum Edge {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Touch {
-    #[serde(skip)]
     pub id: u32,
     pub x: f32,
     pub y: f32,
