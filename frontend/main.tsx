@@ -12,9 +12,26 @@ import './style.css'
 
 const desktop = isTauri()
 
+async function previewReply(request: Promise<Snapshot>) {
+  let timer = 0
+  const timeout = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => reject(new Error('Preview timed out. Try again.')), 4000)
+  })
+  try {
+    return await Promise.race([request, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 function App() {
   const [view, setView] = useState<Snapshot>(initial)
-  const [pending, setPending] = useState<Settings | null>(null)
+  const [pending, replacePending] = useState<Settings | null>(null)
+  const draftRevision = useRef(0)
+  function setPending(value: Settings | null) {
+    draftRevision.current++
+    replacePending(value)
+  }
   const [selected, select] = useState<Edge>('left')
   const [resizing, resize] = useState<Edge | null>(null)
   const [syncing, setSyncing] = useState(false)
@@ -54,17 +71,24 @@ function App() {
     return () => { closed = true; clearTimeout(timer) }
   }, [pollCycle])
 
-  // Keep at most one draft command in flight. On completion compare the
-  // acknowledged settings with the latest edit, including a pending discard.
+  // Read the current state after an acknowledgement. The tray can pause
+  // Gliscor while a Preview reply is on its way back to the window.
   const needsPreview = !view.live && (pending && view.preview
     ? !sameSettings(pending, view.preview) : pending !== view.preview)
   useEffect(() => {
-    if (!desktop || !ready || offline || busy || syncing || !needsPreview || previewError) return
+    if (!needsPreview) {
+      if (previewError) setPreviewError('')
+      return
+    }
+    if (!desktop || !ready || offline || busy || syncing || previewError) return
+    const revision = draftRevision.current
     setSyncing(true)
     version.current++
-    invoke<Snapshot>('preview_settings', { settings: pending })
+    previewReply(invoke('preview_settings', { settings: pending }).then(() => invoke<Snapshot>('snapshot')))
       .then(setView)
-      .catch(() => setPreviewError('Preview couldn’t update. Retry to test these settings.'))
+      .catch(() => {
+        if (revision === draftRevision.current) setPreviewError('Preview couldn’t update. Retry to test these settings.')
+      })
       .finally(() => {
         version.current++
         setSyncing(false)

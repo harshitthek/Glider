@@ -9,6 +9,28 @@ fn touch(x: f32, y: f32) -> Frame {
     Frame { touches: vec![Touch { id: 3, x, y }], blocked: false }
 }
 
+#[test]
+fn preview_uses_draft_typing_pause_for_keys_and_new_contacts() {
+    let now = Instant::now();
+    for (applied, draft) in [(0, 500), (500, 0)] {
+        let mut state = Runtime::default();
+        let saved = Settings { typing_ms: applied, ..Settings::default() };
+        state.configure(saved, false);
+        state.preview_settings(Some(Settings { typing_ms: draft, ..saved })).unwrap();
+        assert_eq!(state.gesture_settings().typing_ms, draft);
+        state.key(false, 20);
+        assert_eq!(state.last_key, (draft > 0).then_some(20));
+        for frame in [touch(0.03, 0.70), touch(0.03, 0.38), Frame::default()] {
+            assert!(!state.receive_report(Some(frame), 0, 21, now));
+        }
+        assert_eq!(state.view.volume, Some(if draft == 0 { 70 } else { 50 }));
+        state.preview_settings(None).unwrap();
+        assert_eq!(state.gesture_settings(), saved);
+        assert!(state.last_key.is_none());
+        assert!(state.delivery.next(now).is_none());
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct Trace {
     name: String,

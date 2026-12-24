@@ -106,12 +106,16 @@ impl Runtime {
     }
 
     pub fn key(&mut self, escape: bool, timestamp: u32) {
-        if self.view.settings.typing_ms > 0 {
+        if self.gesture_settings().typing_ms > 0 {
             self.last_key = Some(timestamp);
         }
         if escape && self.gesture.edge().is_some() {
             self.cancel(true);
         }
+    }
+
+    pub fn gesture_settings(&self) -> Settings {
+        self.view.preview.unwrap_or(self.view.settings)
     }
 
     pub fn indicator(&self, now: Instant) -> Option<Indicator> {
@@ -125,11 +129,12 @@ impl Runtime {
     pub fn preview_settings(&mut self, draft: Option<Settings>) -> Result<(), &'static str> {
         if self.view.live { return Err("Switch to Preview before testing a draft."); }
         if draft.is_some_and(|s| !s.valid()) { return Err("Gesture settings are out of range."); }
-        let old = self.view.preview.unwrap_or(self.view.settings);
+        let old = self.gesture_settings();
         let new = draft.unwrap_or(self.view.settings);
         if (old.left, old.right) != (new.left, new.right) {
             self.cancel(!matches!(self.gesture, Gesture::Idle));
         }
+        if new.typing_ms == 0 { self.last_key = None; }
         self.view.preview = draft;
         Ok(())
     }
@@ -184,11 +189,11 @@ impl Runtime {
         self.view.status = "Touchpad connected";
         self.last_report = (!frame.touches.is_empty()).then_some(now);
         // Both times come from MSG.time. Delivery deadlines use processing time.
-        if matches!(self.gesture, Gesture::Idle) && !frame.touches.is_empty() &&
-            self.last_key.is_some_and(|t| timestamp.wrapping_sub(t) < u32::from(self.view.settings.typing_ms)) {
+        let settings = self.gesture_settings();
+        let typing = self.last_key.is_some_and(|t| timestamp.wrapping_sub(t) < u32::from(settings.typing_ms));
+        if matches!(self.gesture, Gesture::Idle) && !frame.touches.is_empty() && typing {
             self.gesture = Gesture::Ignored(Cancel::Typing);
         }
-        let settings = self.view.preview.unwrap_or(self.view.settings);
         let change = self.gesture.advance(&frame, settings);
         self.view.touches = frame.touches;
         self.view.edge = self.gesture.edge();

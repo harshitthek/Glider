@@ -103,6 +103,72 @@ class DesktopUI(unittest.TestCase):
     def boundary(self, side):
         return self.page.get_by_role("slider", name=side + " boundary")
 
+    def test_stalled_preview_times_out_and_retry_can_finish(self):
+        self.in_preview()
+        self.page.evaluate("""() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = (cmd, args) => {
+            if (cmd !== 'preview_settings') return invoke(cmd, args);
+            bridge.invoke = invoke;
+            return new Promise(() => {});
+          };
+        }""")
+        self.boundary("Left").press("Home")
+        expect(self.button("Retry")).to_be_enabled(timeout=9000)
+        self.button("Retry").click()
+        expect(self.button("Apply changes")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("[state.preview.left.width, writes]"), [6, []])
+
+    def test_superseded_preview_failures_do_not_block_the_latest_draft(self):
+        self.in_preview()
+        self.page.evaluate("""() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = (cmd, args) => {
+            if (cmd !== 'preview_settings') return invoke(cmd, args);
+            bridge.invoke = invoke;
+            return new Promise((_, reject) => { window.rejectDraft = reject; });
+          };
+        }""")
+        self.boundary("Left").press("Home")
+        self.page.wait_for_function("!!window.rejectDraft")
+        self.boundary("Right").press("End")
+        self.page.evaluate("window.rejectDraft('old draft')")
+        expect(self.button("Apply changes")).to_be_enabled()
+        expect(self.button("Retry")).to_have_count(0)
+        self.assertEqual(self.page.evaluate("[state.preview.left.width, state.preview.right.width, writes]"), [6, 22, []])
+
+    def test_late_preview_reply_does_not_restore_a_pre_pause_snapshot(self):
+        self.in_preview()
+        self.page.evaluate("""() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = async (cmd, args) => {
+            const result = await invoke(cmd, args);
+            if (cmd === 'preview_settings' && !window.releaseAck) {
+              state.preview = null;
+              state.brightness = 41;
+              return new Promise(resolve => { window.releaseAck = () => resolve(result); });
+            }
+            return result;
+          };
+        }""")
+        self.boundary("Left").press("Home")
+        self.page.wait_for_function("!!window.releaseAck")
+        expect(self.page.locator(".channel.left output")).to_have_text("41%")
+        self.page.evaluate("""() => {
+          window.staleLevel = false;
+          const level = document.querySelector('.channel.left output');
+          new MutationObserver(() => {
+            if (level.textContent === '70%') window.staleLevel = true;
+          }).observe(level, {subtree:true, childList:true, characterData:true});
+          window.releaseAck();
+        }""")
+        self.page.wait_for_function("drafts.length === 2")
+        expect(self.button("Apply changes")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("[window.staleLevel, state.preview.left.width, writes]"), [False, 6, []])
+
     def test_independent_draft_discard_and_failed_apply(self):
         self.in_preview()
         self.boundary("Left").press("Home")
