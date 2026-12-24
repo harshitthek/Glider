@@ -23,7 +23,7 @@ Preview meters start at 50%. Live reads the assigned levels on entry, when you r
 
 Live can run a second copy of `Gliscor.exe` in the background to read levels. This copy never changes a level or opens a window. Gliscor replaces it if a request takes longer than four seconds. It listens for external brightness changes and checks every two seconds if the panel has no event subscription.
 
-During a Live swipe, a translucent meter shows the requested percentage in lavender and the reported level in white. Windows high-contrast mode uses an opaque background and system colors. A crossed-out speaker means the output is muted. Gliscor leaves mute alone and follows the default audio output. Brightness needs a WMI-compatible built-in panel. External monitors are unsupported.
+During a Live swipe, a translucent charcoal meter shows the requested percentage in light gray and the reported level in white. Windows high-contrast mode uses an opaque background and system colors. A crossed-out speaker means the output is muted. Gliscor leaves mute alone and follows the default audio output. Brightness needs a WMI-compatible built-in panel. External monitors are unsupported.
 
 ## Windows settings
 

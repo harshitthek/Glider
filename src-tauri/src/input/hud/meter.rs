@@ -41,6 +41,11 @@ struct Colors {
 }
 
 impl Colors {
+    const STANDARD: Self = Self {
+        surface: 0x191a1a, opacity: 200, rim: 0x74756e, text: 0xfcfcf8,
+        track: 0x494a48, fill: 0xff672b, icon: 0xe5e4de,
+    };
+
     fn current() -> Self {
         let mut mode = HIGHCONTRASTW {
             cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default()
@@ -54,10 +59,7 @@ impl Colors {
                 return Self { surface: bg, opacity: 255, rim: fg, text: fg, track: bg, fill: fg, icon: fg };
             }
         }
-        Self {
-            surface: 0x180e29, opacity: 200, rim: 0x76618f, text: 0xfaf8ff,
-            track: 0x68587c, fill: 0xff793c, icon: 0xe4d5ff,
-        }
+        Self::STANDARD
     }
 }
 
@@ -232,19 +234,20 @@ mod tests {
 
     #[test]
     fn only_the_backdrop_is_translucent_and_contrast_mode_is_opaque() {
-        let surface = premultiply(0x180e29, 200);
-        assert_eq!(surface, 0xc8130b20);
-        assert_eq!(composite(surface, 0xfaf8ff, 0), surface);
-        assert_eq!(composite(surface, 0xfaf8ff, 255), 0xfffaf8ff);
+        let mut colors = Colors::STANDARD;
+        let surface = premultiply(colors.surface, u32::from(colors.opacity));
+        assert_eq!(surface, 0xc8141414);
+        assert_eq!(composite(surface, colors.text, 0), surface);
+        assert_eq!(composite(surface, colors.text, 255), 0xfffcfcf8);
         assert_eq!(composite(surface, 0xffffff, 128) >> 24, 228);
         let mut meter = Meter::new(96).expect("in-memory indicator");
-        let mut colors = Colors::current();
         let value = Indicator::pending(Action::Brightness, 50, false);
         for alpha in [200, 255] {
             colors.opacity = alpha;
             meter.paint(value, colors);
             assert_eq!(pixel(&meter, 120, 8) >> 24, u32::from(alpha));
-            assert_eq!(pixel(&meter, 64, 28) >> 24, 255);
+            assert_eq!(pixel(&meter, 64, 28), 0xffff672b);
+            assert_eq!(pixel(&meter, 176, 28), 0xff494a48);
             assert_eq!(pixel(&meter, 0, 0), 0);
         }
     }
