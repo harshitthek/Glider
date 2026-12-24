@@ -40,7 +40,7 @@ function App() {
           }
         }
       } catch {
-        if (!closed) setOffline(true)
+        if (!closed && version.current === ticket) setOffline(true)
       } finally {
         if (!closed) timer = window.setTimeout(poll, document.hidden ? 500 : 40)
       }

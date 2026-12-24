@@ -92,6 +92,79 @@ fn live_swipe(now: Instant) -> Runtime {
 }
 
 #[test]
+fn irregular_reports_match_on_both_edges_for_every_tuning() {
+    let start = Instant::now();
+    // A 36% stroke, including a batched report and a stationary interval.
+    // Expected deltas are whole two-point steps for each sensitivity.
+    for width in 6..=22 {
+        for (sensitivity, points) in [(1, 12), (2, 16), (3, 22), (4, 30), (5, 40)] {
+            for reverse in [false, true] {
+                let settings = Settings { width, sensitivity, reverse, ..Settings::default() };
+                let cut = f32::from(width) / 100.0;
+                for (x, action, direction) in [(cut, Action::Volume, 1), (1.0 - cut, Action::Brightness, -1)] {
+                    let mut preview = Runtime::default();
+                    preview.configure(settings, false);
+                    let mut live = Runtime::default();
+                    live.configure(settings, true);
+                    for (ms, travel) in [(0, 0.0), (1, 0.003), (1, 0.04), (9, 0.12),
+                                         (86, 0.12), (111, 0.257), (201, 0.36)] {
+                        let y = 0.5 - direction as f32 * travel;
+                        assert!(!preview.receive(Ok(touch(x, y)), start + at(ms)));
+                        live.receive(Ok(touch(x, y)), start + at(ms));
+                    }
+                    live.receive(Ok(Frame::default()), start + at(202));
+                    let expected = 50 + points * direction * if reverse { -1 } else { 1 };
+                    assert_eq!(*preview.view.level(action), Some(expected));
+                    let mut level = 50;
+                    deliver(&mut live, start + at(400), action, &mut level);
+                    assert_eq!(level, expected);
+                    assert!(live.delivery.next(start + at(401)).is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tray_pause_during_a_held_swipe_drops_the_write_and_requires_a_lift() {
+    let now = Instant::now();
+    let mut state = live_swipe(now);
+    let settings = Settings { hold: true, ..state.view.settings };
+    state.view.settings = settings;
+    state.view.hold_available = true;
+    let ticket = state.delivery.next(now).unwrap();
+    assert_eq!(state.target(ticket, 50, false, now), Some(56));
+    assert!(state.holding(now) && state.indicator(now).is_some());
+    state.configure(settings, false);
+    assert!(!state.holding(now) && state.indicator(now).is_none());
+    assert!(!state.can_write(ticket, now));
+    state.configure(settings, true);
+    state.complete(ticket, Outcome::Level { value: 56, observed_mute: Some(false) }, now);
+    assert_eq!(state.view.volume, None);
+    assert!(!state.receive(Ok(touch(0.02, 0.20)), now));
+    assert!(!state.holding(now) && state.indicator(now).is_none());
+    state.receive(Ok(Frame::default()), now);
+    state.receive(Ok(touch(0.02, 0.75)), now);
+    assert!(state.receive(Ok(touch(0.02, 0.25)), now));
+    assert!(state.holding(now));
+}
+
+#[test]
+fn disabling_the_indicator_suppresses_pending_confirmed_and_failed_levels() {
+    let now = Instant::now();
+    for outcome in [Outcome::Level { value: 56, observed_mute: Some(true) }, Outcome::Failed] {
+        let mut state = live_swipe(now);
+        state.view.settings.indicator = false;
+        let ticket = state.delivery.next(now).unwrap();
+        assert_eq!(state.target(ticket, 50, true, now), Some(56));
+        assert!(state.indicator(now).is_none());
+        state.complete(ticket, outcome, now);
+        assert!(state.indicator(now).is_none());
+        assert_eq!(state.view.error.is_some(), outcome == Outcome::Failed);
+    }
+}
+
+#[test]
 fn cancellation_during_read_discards_the_target_until_lift() {
     let now = Instant::now();
     let mut other = touch(0.02, 0.25);
