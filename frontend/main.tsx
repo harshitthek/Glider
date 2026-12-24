@@ -12,7 +12,7 @@ import './style.css'
 
 const desktop = isTauri()
 
-async function previewReply(request: Promise<Snapshot>) {
+async function previewReply<T>(request: Promise<T>) {
   let timer = 0
   const timeout = new Promise<never>((_, reject) => {
     timer = window.setTimeout(() => reject(new Error('Preview timed out. Try again.')), 4000)
@@ -45,6 +45,23 @@ function App() {
   const [beforeDialog, setBeforeDialog] = useState<Settings | null>(null)
   const version = useRef(0)
   const [pollCycle, setPollCycle] = useState(0)
+  const issuedRead = useRef(0)
+  const displayedRead = useRef({ sequence: 0, data: initial })
+
+  async function readSnapshot() {
+    const sequence = ++issuedRead.current
+    return { sequence, data: await invoke<Snapshot>('snapshot') }
+  }
+
+  // The post-acknowledgement read can itself arrive after a poll has seen
+  // a tray pause. Never replace that newer view with an older read.
+  function displaySnapshot(result: { sequence: number; data: Snapshot }) {
+    if (result.sequence > displayedRead.current.sequence) {
+      displayedRead.current = result
+      setView(result.data)
+    }
+    return displayedRead.current.data
+  }
 
   useEffect(() => {
     if (!desktop) return
@@ -54,9 +71,9 @@ function App() {
       const ticket = version.current
       try {
         if (document.visibilityState !== 'hidden') {
-          const data = await invoke<Snapshot>('snapshot')
+          const result = await readSnapshot()
           if (!closed && version.current === ticket) {
-            setView(data)
+            displaySnapshot(result)
             setReady(true)
             setOffline(false)
           }
@@ -84,8 +101,8 @@ function App() {
     const revision = draftRevision.current
     setSyncing(true)
     version.current++
-    previewReply(invoke('preview_settings', { settings: pending }).then(() => invoke<Snapshot>('snapshot')))
-      .then(setView)
+    previewReply(invoke('preview_settings', { settings: pending }).then(readSnapshot))
+      .then(displaySnapshot)
       .catch(() => {
         if (revision === draftRevision.current) setPreviewError('Preview couldn’t update. Retry to test these settings.')
       })

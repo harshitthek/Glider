@@ -140,20 +140,25 @@ class DesktopUI(unittest.TestCase):
         self.assertEqual(self.page.evaluate("[state.preview.left.width, state.preview.right.width, writes]"), [6, 22, []])
 
     def test_late_preview_reply_does_not_restore_a_pre_pause_snapshot(self):
-        self.in_preview()
-        self.page.evaluate("""() => {
+        for delayed in ("preview_settings", "snapshot"):
+            with self.subTest(delayed=delayed):
+                self.in_preview()
+                self.check_delayed_pause(delayed)
+
+    def check_delayed_pause(self, delayed):
+        self.page.evaluate("""delayed => {
           const bridge = window.__TAURI_INTERNALS__;
           const invoke = bridge.invoke;
           bridge.invoke = async (cmd, args) => {
             const result = await invoke(cmd, args);
-            if (cmd === 'preview_settings' && !window.releaseAck) {
+            if (cmd === delayed && state.preview && !window.releaseAck) {
               state.preview = null;
               state.brightness = 41;
               return new Promise(resolve => { window.releaseAck = () => resolve(result); });
             }
             return result;
           };
-        }""")
+        }""", delayed)
         self.boundary("Left").press("Home")
         self.page.wait_for_function("!!window.releaseAck")
         expect(self.page.locator(".channel.left output")).to_have_text("41%")
