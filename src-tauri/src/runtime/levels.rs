@@ -1,9 +1,10 @@
 use super::{Action, Runtime, Shared, Signals};
 use crate::output::probe::Probe;
 use std::sync::{mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender}, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const PANEL_SETTLE: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Copy, Default)]
 struct Sample {
@@ -18,12 +19,21 @@ pub(super) struct Monitor {
     sample: Sample,
     retry_volume: bool,
     retry_brightness: bool,
+    settle_until: Option<Instant>,
 }
 
 impl Monitor {
+    pub fn defer_brightness(&mut self, now: Instant) {
+        self.retry_brightness = false;
+        self.settle_until = Some(now + PANEL_SETTLE);
+    }
+
     pub fn written(&mut self, action: Action) {
         let version = match action {
-            Action::Brightness => &mut self.sample.brightness,
+            Action::Brightness => {
+                self.settle_until = None;
+                &mut self.sample.brightness
+            }
             Action::Volume => &mut self.sample.volume,
             Action::Off => return,
         };
@@ -41,12 +51,22 @@ impl Runtime {
         self.levels.retry_brightness = false;
         self.levels.sample.request = self.levels.sample.request.wrapping_add(1);
         self.view.reading = self.can_read_levels();
+        if !self.view.reading { self.levels.settle_until = None; }
         if let Some(wake) = &self.levels.wake { let _ = wake.try_send(()); }
     }
 
     // The input timer also runs after cancellation, a timeout, or the
     // last write. Coalesce any suppressed samples into one fresh check.
-    pub(super) fn retry_idle_levels(&mut self) {
+    pub(super) fn retry_idle_levels(&mut self, now: Instant) {
+        // A slow panel can emit its change event before its new reading is
+        // available. Schedule one measurement after the final write instead
+        // of sleeping on the action worker or repeating the write.
+        if self.levels.settle_until.is_some_and(|deadline| now >= deadline)
+            && !self.delivery.busy(Action::Brightness) {
+            self.levels.settle_until = None;
+            self.refresh_levels();
+            return;
+        }
         if (self.levels.retry_volume && !self.delivery.busy(Action::Volume))
             || (self.levels.retry_brightness && !self.delivery.busy(Action::Brightness)) {
             self.refresh_levels();
@@ -75,10 +95,13 @@ impl Runtime {
     fn accept_brightness(&mut self, sample: Sample, brightness: Option<i32>) {
         let current = self.levels.sample;
         if !self.can_read_levels() || sample.request != current.request
-            || sample.brightness != current.brightness { return; }
+            || sample.brightness != current.brightness || self.levels.settle_until.is_some() { return; }
         self.levels.retry_brightness = self.delivery.busy(Action::Brightness);
         if !self.levels.retry_brightness {
             self.view.brightness = brightness.filter(|level| (0..=100).contains(level));
+            if let Some((_, indicator)) = &mut self.indicator {
+                indicator.resolve_brightness(self.view.brightness);
+            }
         }
     }
 }
@@ -161,7 +184,75 @@ pub(super) fn start(shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{gesture::Settings, lifecycle::Event};
+    use crate::{gesture::Settings, input::hud::Indicator, lifecycle::Event, output::Outcome};
+
+    fn delayed_panel(now: Instant) -> Runtime {
+        let mut state = Runtime::default();
+        state.configure(Settings::default(), true);
+        state.accept_levels(state.levels.sample, None, Some(71));
+        assert!(state.delivery.push(Action::Brightness, -1, now));
+        let ticket = state.delivery.next(now).unwrap();
+        assert_eq!(state.target(ticket, 71, false, now), Some(70));
+        state.delivery.end(false);
+        state.complete(ticket, Outcome::Unverified, now);
+        state
+    }
+
+    #[test]
+    fn a_delayed_panel_settles_once_without_an_error_or_another_write() {
+        let now = Instant::now();
+        let mut state = delayed_panel(now);
+        let early = state.levels.sample;
+        state.accept_brightness(early, Some(71));
+        state.poll(now + PANEL_SETTLE - Duration::from_millis(1));
+        assert_eq!(state.view.brightness, Some(71));
+        assert_eq!(state.indicator(now), Some(Indicator::pending(Action::Brightness, 70, false)));
+        assert!(state.view.error.is_none() && !state.view.reading);
+        state.poll(now + PANEL_SETTLE);
+        state.poll(now + PANEL_SETTLE);
+        assert_eq!(state.levels.sample.request, early.request + 1);
+        assert!(state.view.reading && state.delivery.next(now + PANEL_SETTLE).is_none());
+        state.accept_levels(early, None, Some(71));
+        assert!(state.view.reading);
+        state.accept_levels(state.levels.sample, None, Some(70));
+        assert_eq!(state.view.brightness, Some(70));
+        assert!(state.view.error.is_none());
+        assert_eq!(state.indicator(now), Some(Indicator::confirmed(Action::Brightness, Some((70, false)))));
+        assert!(state.indicator(now + Duration::from_millis(1200)).is_none());
+    }
+
+    #[test]
+    fn the_latest_write_supersedes_pending_panel_confirmation() {
+        let now = Instant::now();
+        let mut state = delayed_panel(now);
+        let sample = state.levels.sample;
+        assert!(state.delivery.push(Action::Brightness, -5, now));
+        let ticket = state.delivery.next(now).unwrap();
+        assert_eq!(state.target(ticket, 70, false, now), Some(65));
+        state.poll(now + PANEL_SETTLE);
+        assert!(!state.view.reading);
+        state.complete(ticket, Outcome::Level { value: 65, observed_mute: None }, now + PANEL_SETTLE);
+        state.poll(now + PANEL_SETTLE);
+        state.accept_levels(sample, None, Some(70));
+        assert_eq!(state.levels.sample.request, sample.request);
+        assert_eq!(state.view.brightness, Some(65));
+        assert_eq!(state.indicator(now + PANEL_SETTLE),
+            Some(Indicator::confirmed(Action::Brightness, Some((65, false)))));
+    }
+
+    #[test]
+    fn a_missing_panel_after_settling_never_confirms_the_requested_value() {
+        let now = Instant::now();
+        let mut state = delayed_panel(now);
+        state.poll(now + PANEL_SETTLE);
+        state.accept_levels(state.levels.sample, None, None);
+        assert_eq!(state.view.brightness, None);
+        assert_eq!(state.indicator(now + PANEL_SETTLE), Some(Indicator::confirmed(Action::Brightness, None)));
+        state.configure(Settings::default(), false);
+        state.accept_brightness(state.levels.sample, Some(70));
+        assert_eq!(state.view.brightness, Some(50));
+        assert!(state.indicator(now + PANEL_SETTLE).is_none());
+    }
 
     #[test]
     fn idle_levels_load_on_live_and_recover_after_a_display_change() {

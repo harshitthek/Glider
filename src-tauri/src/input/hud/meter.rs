@@ -20,16 +20,26 @@ fn premultiply(rgb: u32, alpha: u32) -> u32 {
 }
 
 fn composite(background: u32, ink: u32, coverage: u32) -> u32 {
+    blend(background, ink | 0xff000000, coverage)
+}
+
+// Interpolate two premultiplied pixels at a subpixel edge.
+fn blend(background: u32, foreground: u32, coverage: u32) -> u32 {
     if coverage == 0 { return background; }
+    if coverage == 255 { return foreground; }
     let channel = |shift: u32| {
         let base = (background >> shift) & 255;
-        let color = ((ink | 0xff000000) >> shift) & 255;
+        let color = (foreground >> shift) & 255;
         ((base * (255 - coverage) + color * coverage + 127) / 255) << shift
     };
     channel(24) | channel(16) | channel(8) | channel(0)
 }
 
-#[derive(Clone, Copy)]
+fn coverage(inset: f32, scale: f32) -> u32 {
+    ((inset * scale + 0.5).clamp(0.0, 1.0) * 255.0).round() as u32
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Colors {
     surface: u32,
     opacity: u8,
@@ -42,8 +52,8 @@ struct Colors {
 
 impl Colors {
     const STANDARD: Self = Self {
-        surface: 0x191a1a, opacity: 200, rim: 0x74756e, text: 0xfcfcf8,
-        track: 0x494a48, fill: 0xff672b, icon: 0xe5e4de,
+        surface: 0x151616, opacity: 230, rim: 0xffffff, text: 0xfcfcf8,
+        track: 0x565755, fill: 0xff672b, icon: 0xe5e4de,
     };
 
     fn current() -> Self {
@@ -63,6 +73,63 @@ impl Colors {
     }
 }
 
+// The 264 x 48 capsule sits inside a transparent margin for its shadow.
+// Geometry is in device-independent pixels, sampled at pixel centers.
+const WIDTH: i32 = 292;
+const HEIGHT: i32 = 80;
+const CENTER: f32 = HEIGHT as f32 / 2.0;
+
+fn backdrop(size: SIZE, scale: f32, colors: Colors) -> Vec<u32> {
+    let contrast = colors.opacity == 255;
+    let mut pixels = Vec::with_capacity((size.cx * size.cy) as usize);
+    for y in 0..size.cy {
+        let dy = (y as f32 + 0.5) / scale - CENTER;
+        let light = (0.5 - dy / 48.0).clamp(0.0, 1.0);
+        let lift = if contrast { 0 } else { (light * 14.0).round() as u32 };
+        let face = premultiply(colors.surface + lift * 0x010101, u32::from(colors.opacity));
+        let rim = if contrast { 255 } else { (16.0 + 41.0 * light) as u32 };
+        for x in 0..size.cx {
+            let x = (x as f32 + 0.5) / scale;
+            let dx = x - x.clamp(38.0, WIDTH as f32 - 38.0);
+            let inset = 24.0 - dx.hypot(dy);
+            let shadow = if contrast || inset >= 1.0 {
+                0
+            } else {
+                let fade = ((36.0 - dx.hypot(dy - 3.0)) / 12.0).clamp(0.0, 1.0);
+                ((52.0 * fade * fade) as u32) << 24
+            };
+            let edge = 255 - coverage(inset - 1.0, scale);
+            let surface = composite(face, colors.rim, rim * edge / 255);
+            pixels.push(blend(shadow, surface, coverage(inset, scale)));
+        }
+    }
+    pixels
+}
+
+fn paint_track(pixels: &mut [u32], width: usize, scale: f32, colors: Colors, value: i32, muted: bool) {
+    let (left, right, radius) = (66.0, 210.0, 3.0);
+    let end = left + (right - left) * value.clamp(0, 100) as f32 / 100.0;
+    let fill = if muted { colors.icon } else { colors.fill };
+    for y in ((CENTER - radius) * scale).floor() as usize..((CENTER + radius) * scale).ceil() as usize {
+        let dy = (y as f32 + 0.5) / scale - CENTER;
+        for x in (left * scale).floor() as usize..(right * scale).ceil() as usize {
+            let px = (x as f32 + 0.5) / scale;
+            let inset = radius - (px - px.clamp(left + radius, right - radius)).hypot(dy);
+            let tip = radius - (px - end + radius).max(0.0).hypot(dy);
+            let amount = if (colors.opacity == 255 && inset < 1.0) || value >= 100 {
+                255
+            } else if value <= 0 {
+                0
+            } else {
+                coverage(tip, scale)
+            };
+            let color = composite(colors.track | 0xff000000, fill, amount);
+            let pixel = &mut pixels[y * width + x];
+            *pixel = blend(*pixel, color, coverage(inset, scale));
+        }
+    }
+}
+
 /// A reusable top-down bitmap. SelectObject keeps the bitmap alive in this
 /// private memory DC until it is deselected in Drop.
 pub(super) struct Meter {
@@ -74,12 +141,13 @@ pub(super) struct Meter {
     bits: *mut u32,
     label: HFONT,
     symbol: HFONT,
+    background: Option<(Colors, Vec<u32>)>,
 }
 
 impl Meter {
     pub fn new(dpi: i32) -> Option<Self> {
         let px = |v: i32| (v * dpi + 48) / 96;
-        let size = SIZE { cx: px(256), cy: px(56) };
+        let size = SIZE { cx: px(WIDTH), cy: px(HEIGHT) };
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -108,8 +176,9 @@ impl Meter {
                 0, 0, 0, DEFAULT_CHARSET.0.into(), 0, 0, ANTIALIASED_QUALITY.0.into(), 0, face);
             let meter = Self {
                 dpi, size, dc, old, bitmap, bits: bits.cast(),
-                label: font(16, FW_SEMIBOLD.0 as i32, w!("Segoe UI")),
-                symbol: font(21, FW_NORMAL.0 as i32, w!("Segoe Fluent Icons")),
+                label: font(16, FW_SEMIBOLD.0 as i32, w!("Segoe UI Semibold")),
+                symbol: font(20, FW_NORMAL.0 as i32, w!("Segoe Fluent Icons")),
+                background: None,
             };
             if meter.label.is_invalid() || meter.symbol.is_invalid() { return None; }
             let _ = SetBkMode(dc, TRANSPARENT);
@@ -142,54 +211,31 @@ impl Meter {
             let _ = GdiFlush();
             std::slice::from_raw_parts_mut(self.bits, width * height).fill(0);
         }
-        self.text_mask(indicator.glyph(), 13, 44, true);
+        self.text_mask(indicator.glyph(), 26, 58, true);
         if let Some((value, _)) = indicator.result {
-            self.text_mask(&format!("{value}%"), 190, 240, false);
+            self.text_mask(&format!("{value}%"), 214, 258, false);
         } else {
-            self.text_mask(&indicator.label(), 46, 237, false);
+            self.text_mask(&indicator.label(), 60, 254, false);
         }
+        if self.background.as_ref().map(|(palette, _)| *palette) != Some(colors) {
+            self.background = Some((colors, backdrop(self.size, scale, colors)));
+        }
+        let (_, background) = self.background.as_ref().unwrap();
         let pixels = unsafe {
             let _ = GdiFlush();
             std::slice::from_raw_parts_mut(self.bits, width * height)
         };
         // GDI draws an antialiased white mask on black. Its intensity is
         // glyph coverage, independent of the alpha of the surrounding panel.
-        let surface = premultiply(colors.surface, u32::from(colors.opacity));
-        let icon_end = (45 * self.dpi / 96) as usize;
-        let radius = 16.0 * scale;
+        let icon_end = (59 * self.dpi / 96) as usize;
         for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
-            let dy = radius - (y.min(height - 1 - y) as f32 + 0.5);
             for (x, pixel) in row.iter_mut().enumerate() {
-                let dx = radius - (x.min(width - 1 - x) as f32 + 0.5);
-                if dx > 0.0 || dy > 0.0 {
-                    let distance = radius - dx.max(0.0).hypot(dy.max(0.0));
-                    if distance < scale {
-                        let a = ((distance + 0.5).clamp(0.0, 1.0) * 255.0).round() as u32;
-                        *pixel = premultiply(colors.rim, a);
-                        continue;
-                    }
-                }
                 let ink = if x < icon_end || indicator.pending { colors.icon } else { colors.text };
-                *pixel = composite(surface, ink, *pixel & 255);
+                *pixel = composite(background[y * width + x], ink, *pixel & 255);
             }
         }
         if let Some((value, muted)) = indicator.result {
-            let left = (53.0 * scale).round() as usize;
-            let right = (185.0 * scale).round() as usize;
-            let filled = left + ((right - left) * value.clamp(0, 100) as usize + 50) / 100;
-            let half = (3.0 * scale).round() as usize;
-            let fill = if muted { colors.icon } else { colors.fill };
-            for y in height / 2 - half..height / 2 + half {
-                let dy = (y as f32 + 0.5 - (height / 2) as f32).abs();
-                for x in left..right {
-                    let dx = ((x - left).min(right - 1 - x) as f32 + 0.5).min(half as f32);
-                    let inset = half as f32 - (half as f32 - dx).hypot(dy);
-                    if inset < 0.0 { continue; }
-                    let outline = colors.track == colors.surface && inset < scale;
-                    let color = if x < filled || outline { fill } else { colors.track };
-                    pixels[y * width + x] = 0xff000000 | color;
-                }
-            }
+            paint_track(pixels, width, scale, colors, value, muted);
         }
     }
 
@@ -236,18 +282,20 @@ mod tests {
     fn only_the_backdrop_is_translucent_and_contrast_mode_is_opaque() {
         let mut colors = Colors::STANDARD;
         let surface = premultiply(colors.surface, u32::from(colors.opacity));
-        assert_eq!(surface, 0xc8141414);
+        assert_eq!(surface, 0xe6131414);
         assert_eq!(composite(surface, colors.text, 0), surface);
         assert_eq!(composite(surface, colors.text, 255), 0xfffcfcf8);
-        assert_eq!(composite(surface, 0xffffff, 128) >> 24, 228);
+        assert_eq!(composite(surface, 0xffffff, 128) >> 24, 243);
         let mut meter = Meter::new(96).expect("in-memory indicator");
         let value = Indicator::pending(Action::Brightness, 50, false);
-        for alpha in [200, 255] {
+        for alpha in [230, 255] {
             colors.opacity = alpha;
             meter.paint(value, colors);
-            assert_eq!(pixel(&meter, 120, 8) >> 24, u32::from(alpha));
-            assert_eq!(pixel(&meter, 64, 28), 0xffff672b);
-            assert_eq!(pixel(&meter, 176, 28), 0xff494a48);
+            assert_eq!(pixel(&meter, 120, 23) >> 24, u32::from(alpha));
+            assert_eq!(pixel(&meter, 80, 40), 0xffff672b);
+            assert_eq!(pixel(&meter, 176, 40), 0xff565755);
+            assert_eq!(pixel(&meter, 120, 67) != 0, alpha != 255);
+            assert_eq!(pixel(&meter, 120, 23) != pixel(&meter, 120, 57), alpha != 255);
             assert_eq!(pixel(&meter, 0, 0), 0);
         }
     }
@@ -259,8 +307,8 @@ mod tests {
         };
         for scale in [1usize, 2] {
             let mut meter = Meter::new(96 * scale as i32).expect("in-memory indicator");
-            assert_eq!(meter.size.cx as usize, 256 * scale);
-            assert_eq!(meter.size.cy as usize, 56 * scale);
+            assert_eq!(meter.size.cx as usize, 292 * scale);
+            assert_eq!(meter.size.cy as usize, 80 * scale);
             for (level, muted, left, right) in [
                 (100, false, colors.fill, colors.fill),
                 (50, false, colors.fill, colors.track),
@@ -269,12 +317,34 @@ mod tests {
             ] {
                 meter.paint(Indicator::confirmed(Action::Volume, Some((level, muted))), colors);
                 assert_eq!(pixel(&meter, 0, 0), 0);
-                assert_eq!(pixel(&meter, 64 * scale, 28 * scale), 0xff000000 | left);
-                assert_eq!(pixel(&meter, 176 * scale, 28 * scale), 0xff000000 | right);
+                assert_eq!(pixel(&meter, 80 * scale, 40 * scale), 0xff000000 | left);
+                assert_eq!(pixel(&meter, 176 * scale, 40 * scale), 0xff000000 | right);
             }
             meter.paint(Indicator::confirmed(Action::Brightness, None), colors);
-            assert!((53 * scale..185 * scale).all(|x|
-                pixel(&meter, x, 26 * scale) != (0xff000000 | colors.track)));
+            assert!((66 * scale..210 * scale).all(|x|
+                pixel(&meter, x, 40 * scale) != (0xff000000 | colors.track)));
+        }
+    }
+
+    #[test]
+    fn fractional_dpi_preserves_subpixel_edges_and_zero_is_empty() {
+        let colors = Colors::STANDARD;
+        for dpi in [96, 120, 144, 168, 192] {
+            let mut meter = Meter::new(dpi).unwrap();
+            let px = |dip: usize| dip * dpi as usize / 96;
+            for (level, expected) in [(0, colors.track), (1, colors.fill), (100, colors.fill)] {
+                meter.paint(Indicator::confirmed(Action::Brightness, Some((level, false))), colors);
+                let first = pixel(&meter, px(67), px(40));
+                if level == 1 {
+                    assert_ne!(pixel(&meter, px(66), px(40)), 0xff000000 | colors.track);
+                } else {
+                    assert_eq!(first, 0xff000000 | expected);
+                }
+                assert!((px(65)..px(71)).any(|x| {
+                    let alpha = pixel(&meter, x, px(38)) >> 24;
+                    alpha > 230 && alpha < 255
+                }));
+            }
         }
     }
 }

@@ -155,17 +155,14 @@ impl Wmi {
         if !(0..=100).contains(&current) { return Ok(Outcome::Failed); }
         let Some(next) = target(current, false) else { return Ok(Outcome::Skipped) };
         if next == current { return Ok(Outcome::Level { value: current, observed_mute: None }); }
-        if !self.write(next, allowed)? { return Ok(Outcome::Skipped); }
-        Ok(match self.read() {
-            Ok(value @ 0..=100) => Outcome::Level { value, observed_mute: None },
-            _ => Outcome::Unverified,
-        })
+        self.write(current, next, allowed)
     }
 
-    fn write(&self, value: i32, allowed: impl FnOnce() -> bool) -> windows::core::Result<bool> {
+    fn write(&self, current: i32, value: i32, allowed: impl FnOnce() -> bool) -> windows::core::Result<Outcome> {
         let Some(instance) = self.first("SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE")? else {
             return Err(windows::core::Error::empty());
         };
+        let mut output: Option<IWbemClassObject> = None;
         unsafe {
             let mut path = VARIANT::default();
             instance.Get(w!("__PATH"), 0, &mut path, None, None)?;
@@ -185,9 +182,8 @@ impl Wmi {
             let params = signature.ok_or_else(windows::core::Error::empty)?.SpawnInstance(0)?;
             params.Put(w!("Timeout"), 0, &VARIANT::from(0i32), 0)?;
             params.Put(w!("Brightness"), 0, &VARIANT::from(value.clamp(0, 100) as u8), 0)?;
-            let mut output: Option<IWbemClassObject> = None;
             // Preparing the WMI call can block. Revalidate after all lookups.
-            if !allowed() { return Ok(false); }
+            if !allowed() { return Ok(Outcome::Skipped); }
             self.services.ExecMethod(
                 &path,
                 &BSTR::from("WmiSetBrightness"),
@@ -197,12 +193,62 @@ impl Wmi {
                 Some(&mut output),
                 None,
             )?;
-            let mut code = VARIANT::default();
-            output.ok_or_else(windows::core::Error::empty)?.Get(
-                w!("ReturnValue"), 0, &mut code, None, None,
-            )?;
-            if i32::try_from(&code)? != 0 { return Err(windows::core::Error::empty()); }
         }
-        Ok(true)
+        let status = brightness_status(output.as_ref())?;
+        Ok(confirm_brightness(current, status, || self.read()))
+    }
+}
+
+// WmiSetBrightness can have no output signature. ExecMethod has already
+// succeeded here. Honor a provider status if supplied and check the panel.
+fn brightness_status(output: Option<&IWbemClassObject>) -> windows::core::Result<Option<i32>> {
+    let Some(output) = output else { return Ok(None) };
+    let mut code = VARIANT::default();
+    match unsafe { output.Get(w!("ReturnValue"), 0, &mut code, None, None) } {
+        Ok(()) => i32::try_from(&code).map(Some),
+        Err(error) if error.code().0 == WBEM_E_NOT_FOUND.0 => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn confirm_brightness(
+    current: i32, status: Option<i32>, read: impl FnOnce() -> windows::core::Result<i32>,
+) -> Outcome {
+    if status.is_some_and(|code| code != 0) { return Outcome::Failed; }
+    // Some panels still report the previous value immediately after a write.
+    match read() {
+        Ok(value @ 0..=100) if value != current => Outcome::Level { value, observed_mute: None },
+        _ => Outcome::Unverified,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_void_brightness_method_is_confirmed_by_the_panel() {
+        let status = brightness_status(None).unwrap();
+        assert_eq!(status, None);
+        for (start, observed) in [(70, 71), (1, 0), (99, 100)] {
+            let outcome = confirm_brightness(start, status, || Ok(observed));
+            assert_eq!(outcome, Outcome::Level { value: observed, observed_mute: None });
+        }
+    }
+
+    #[test]
+    fn an_explicit_panel_error_cannot_be_hidden_by_a_readable_level() {
+        assert_eq!(confirm_brightness(70, Some(0), || Ok(71)),
+            Outcome::Level { value: 71, observed_mute: None });
+        for code in [-1, 1] {
+            assert_eq!(confirm_brightness(70, Some(code), || panic!("unexpected read")), Outcome::Failed);
+        }
+    }
+
+    #[test]
+    fn an_old_or_missing_readback_does_not_confirm_or_fail_the_write() {
+        for reading in [Ok(71), Ok(-1), Ok(101), Err(windows::core::Error::empty())] {
+            assert_eq!(confirm_brightness(71, None, || reading), Outcome::Unverified);
+        }
     }
 }

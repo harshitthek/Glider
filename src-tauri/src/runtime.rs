@@ -91,7 +91,7 @@ impl Runtime {
             self.cancel(true);
             self.view.status = "Lift to resume";
         }
-        self.retry_idle_levels();
+        self.retry_idle_levels(now);
     }
 
     fn timed_out(&self, now: Instant) -> bool {
@@ -229,6 +229,13 @@ impl Runtime {
             return;
         }
         self.levels.written(ticket.action);
+        if ticket.action == Action::Brightness && outcome == Outcome::Unverified {
+            // Keep the requested level pending in the HUD and the last measured
+            // level in the window. A fresh idle sample resolves both.
+            self.view.error = None;
+            self.levels.defer_brightness(now);
+            return;
+        }
         let result = match outcome {
             Outcome::Level { value, observed_mute } => Some((value, observed_mute == Some(true))),
             _ => None,
