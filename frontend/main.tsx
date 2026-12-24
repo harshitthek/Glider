@@ -6,6 +6,7 @@ import { Preferences } from './preferences'
 import { defaults, initial, sameSettings, type Edge, type Settings, type Snapshot } from './model'
 import { Surface } from './surface'
 import { Channel, Controls } from './controls'
+import { Guide, Trial } from './calibration'
 import emblem from './mark.svg'
 import notices from '../THIRD-PARTY-NOTICES.txt?raw'
 import './style.css'
@@ -33,6 +34,7 @@ function App() {
     replacePending(value)
   }
   const [selected, select] = useState<Edge>('left')
+  const [trial, setTrial] = useState<{ side: Edge; both: boolean } | null>(null)
   const [resizing, resize] = useState<Edge | null>(null)
   const [syncing, setSyncing] = useState(false)
   const [previewError, setPreviewError] = useState('')
@@ -73,7 +75,8 @@ function App() {
 
   // Read the current state after an acknowledgement. The tray can pause
   // Gliscor while a Preview reply is on its way back to the window.
-  const needsPreview = !view.live && (pending && view.preview
+  const session = view.calibration
+  const needsPreview = !view.live && !session && (pending && view.preview
     ? !sameSettings(pending, view.preview) : pending !== view.preview)
   useEffect(() => {
     if (!needsPreview) {
@@ -96,7 +99,7 @@ function App() {
   }, [ready, offline, busy, syncing, needsPreview, pending, previewError])
 
   async function commit(save: boolean, recover = false) {
-    if (!desktop || !ready || busy || syncing || resizing || needsPreview) return
+    if (!desktop || !ready || busy || syncing || resizing || needsPreview || session) return
     setBusy(true)
     setError('')
     version.current++
@@ -106,6 +109,7 @@ function App() {
         : await invoke<Snapshot>('set_live', { live: !view.live })
       setOffline(false)
       setView(next)
+      setTrial(null)
       if (save) setPending(null)
       preferences.current?.close()
     } catch (err) {
@@ -120,23 +124,50 @@ function App() {
   }
 
   function update(settings: Settings) {
+    setTrial(null)
     if (!desktop) setView({ ...view, settings, touches: [], edge: null })
     else setPending(sameSettings(view.settings, settings) ? null : settings)
     setPreviewError('')
     setError('')
   }
+
+  async function calibrate(side: Edge | null, suggestion?: Settings) {
+    if (!desktop || view.live || busy || syncing || resizing || needsPreview) return
+    setBusy(true)
+    setError('')
+    version.current++
+    try {
+      const next = await previewReply(invoke<Snapshot>('calibrate', { side }))
+      setView(next)
+      setOffline(false)
+      if (side) select(side)
+      if (suggestion && session) {
+        update(suggestion)
+        setTrial({ side: session.side, both: !!trial && trial.side !== session.side })
+      }
+    } catch (err) {
+      setError(String(err))
+      setPollCycle(cycle => cycle + 1)
+    } finally {
+      version.current++
+      setBusy(false)
+    }
+  }
+
   const retryPreview = previewError && !offline ? () => setPreviewError('') : undefined
   const problem = offline ? 'Cannot reach the desktop app.' : previewError || error || (view.recovery
     ? 'Saved settings unavailable. Using Preview.' : view.error)
   const status = !desktop ? 'Mouse demo' : offline ? 'Disconnected' : view.status
   const connected = desktop && !offline && view.status === 'Touchpad connected'
   const locked = busy || !ready || offline
-  const waiting = locked || !!resizing || syncing || needsPreview
+  const waiting = locked || !!resizing || syncing || needsPreview || !!session
   const settings = pending ?? view.settings
-  const controls = { settings, update, locked: locked || !!resizing, selected, select }
+  const controls = { settings, update, locked: locked || !!resizing || !!session, selected, select }
   const tip = !desktop ? 'Drag either strip to test it.' : view.live ?
     'Swipes adjust Windows, even when minimized.' : 'Slide a finger along either edge to try it.'
-  const hint = pending ? (view.live ? 'Unsaved changes. Live uses saved settings.' :
+  const hint = session ? (settings.linked ? 'Changing this edge will unlink it. The other edge keeps its tuning.'
+    : 'Calibration stays in Preview. Apply changes to save.') :
+    pending ? (view.live ? 'Unsaved changes. Live uses saved settings.' :
     syncing || needsPreview ? 'Updating Preview…' : 'Previewing unsaved changes.') : tip
 
   return <main>
@@ -159,7 +190,7 @@ function App() {
           preferences.current?.showModal()
         }}><Settings2 aria-hidden size={17} /></button>}
       <button className="help" aria-label="About Gliscor" title="How to use Gliscor"
-        onClick={() => dialog.current?.showModal()}>?</button>
+        disabled={!!session} onClick={() => dialog.current?.showModal()}>?</button>
     </header>
     <div className="instrument">
       <Channel edge="left" view={view} {...controls} />
@@ -167,21 +198,26 @@ function App() {
         resizing={resizing} resize={resize} />
       <Channel edge="right" view={view} {...controls} />
     </div>
-    <Controls {...controls} />
+    {session ? <Guide session={session} settings={settings} start={calibrate} locked={busy}
+      finish={suggestion => calibrate(null, suggestion)} /> :
+      trial && !view.live ? <Trial {...trial} saved={view.settings} settings={settings} start={calibrate} locked={waiting}
+        feedback={view.feedback} done={() => setTrial(null)} /> :
+      <Controls {...controls} waiting={waiting} calibrate={desktop && !view.live
+        ? () => calibrate(selected) : undefined} />}
     <footer>
       <div className={'note' + (problem ? ' error' : '')} role="status">
         {problem && <CircleAlert size={16} />}
         <span>{problem || hint}</span>
       </div>
       {retryPreview && <button className="text" disabled={locked} onClick={retryPreview}>Retry</button>}
-      {view.recovery ? <button className="key apply" disabled={waiting}
+      {session ? null : view.recovery ? <button className="key apply" disabled={waiting}
         onClick={() => {
           setBeforeDialog(pending)
           preferences.current?.showModal()
         }}>Recover settings</button> :
       pending ? <div className="buttons">
         <button className="text" disabled={busy || !!resizing}
-          onClick={() => { setPending(null); setError(''); setPreviewError('') }}>Discard</button>
+          onClick={() => { setTrial(null); setPending(null); setError(''); setPreviewError('') }}>Discard</button>
         <button className="key apply" disabled={waiting} onClick={() => commit(true)}>Apply changes</button>
       </div> : <button className="text" disabled={waiting} onClick={() => update(defaults)}>
         <RotateCcw size={14} />Restore defaults
@@ -206,6 +242,7 @@ function App() {
       <p>Start with one finger inside an edge and slide up or down. A click or a second finger cancels the swipe until you lift. The pointer can still move.</p>
       <p><b>Preview</b> lets you try gestures without changing Windows. Choose <b>Live</b> to read and adjust the default audio output and your laptop display. A dash means Windows hasn’t reported a level.</p>
       <p>Drag a boundary or select a side and use the arrow keys. Link copies the selected side’s tuning to both edges. Swap actions leaves the tuning in place.</p>
+      {desktop && <p>In Preview, pick an edge and choose Calibrate. Try three swipes and set how many points each should change. Switching windows stops collection. Apply changes to save.</p>}
       <p>Minimize Gliscor to keep it running. Switch back to Preview from the tray, or close the window to quit. Windows settings can restore the previous mode at startup.</p>
       <details><summary>Open source notices</summary><pre>{notices}</pre></details>
     </dialog>

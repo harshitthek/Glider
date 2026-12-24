@@ -1,9 +1,69 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { defaults, demoEdge, demoSwipe, swap, sameSettings, toggleLink, tune } from '../frontend/model.ts'
+import {
+  defaults, demoEdge, demoSwipe, proposeCalibration, resetEdge, swap, sameSettings, toggleLink, tune,
+} from '../frontend/model.ts'
 
 const swipes = JSON.parse(readFileSync(new URL('./swipes.json', import.meta.url), 'utf8'))
+const samples = [
+  { x: .06, y: .9, travel: .88 },
+  { x: .121, y: .2, travel: .36 },
+  { x: .08, y: .7, travel: .32 },
+]
+
+test('calibration uses median travel, includes each start and replays all speeds in both directions', () => {
+  for (const side of ['left', 'right']) {
+    const session = { side, samples: samples.map(p => ({ ...p, x: side === 'left' ? p.x : 1 - p.x })) }
+    for (const reverse of [false, true]) {
+      const current = toggleLink(tune(defaults, side, { reverse }), side)
+      for (const [i, points] of [12, 16, 22, 30, 40].entries()) {
+        const { settings, travel, achievable } = proposeCalibration(current, session, points)
+        assert.equal(travel, .36)
+        assert.equal(achievable, points)
+        assert.equal(settings[side].width, 13)
+        assert.equal(settings[side].sensitivity, i + 1)
+        assert.equal(settings.linked, false)
+        const other = side === 'left' ? 'right' : 'left'
+        assert.deepEqual(settings[other], current[other])
+        for (const p of session.samples) assert.equal(demoEdge(p.x, settings), side)
+        for (const sign of [1, -1]) {
+          assert.equal(demoSwipe(50, settings[side])(travel * sign), 50 + (reverse ? -1 : 1) * sign * points)
+        }
+      }
+    }
+  }
+})
+
+test('calibration includes both 22% cutoffs and reports the nearest achievable change', () => {
+  for (const [side, x, width] of [['left', 0, 6], ['right', 1, 6], ['left', .22, 22], ['right', .78, 22]]) {
+    const input = { side, samples: samples.map(p => ({ ...p, x, travel: .4 })) }
+    const low = proposeCalibration(defaults, input, 10)
+    assert.equal(low.settings[side].width, width)
+    assert.equal(low.achievable, 12)
+    assert.equal(proposeCalibration(defaults, input, 50).achievable, 44)
+  }
+})
+
+test('calibration rejects incomplete, impossible and zero-length samples and invalid requests', () => {
+  const propose = (samples, points = 10) => proposeCalibration(defaults, { side: 'left', samples }, points)
+  for (const group of [[], samples.slice(1), [...samples, samples[0]]]) assert.equal(propose(group), null)
+  for (const sample of [null, {}]) assert.equal(propose([sample, ...samples.slice(1)]), null)
+  for (const p of [{ travel: 0 }, { travel: .09999 }, { travel: 1.1 }, { travel: NaN },
+    { x: .22001 }, { x: -.01 }, { y: Infinity }]) {
+    assert.equal(propose([{ ...samples[0], ...p }, ...samples.slice(1)]), null)
+  }
+  for (const points of [null, '', 0, 2.5, 51, NaN]) assert.equal(propose(samples, points), null)
+})
+
+test('resetting an edge keeps its action and the other edge intact', () => {
+  const linked = toggleLink(tune(swap(defaults), 'right', { width: 19, sensitivity: 5, reverse: true }), 'right')
+  assert.deepEqual(resetEdge(linked, 'left'), {
+    ...linked, linked: false, left: { ...defaults.left, action: 'brightness' },
+  })
+  assert.equal(resetEdge(toggleLink(defaults, 'right'), 'right').linked, true)
+})
+
 for (const { name, level, path, expected } of swipes) {
   test(name, () => {
     for (const count of [1, 2, 3, 10, 50]) {

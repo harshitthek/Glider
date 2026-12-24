@@ -23,12 +23,111 @@ fn preview_uses_draft_typing_pause_for_keys_and_new_contacts() {
         for frame in [touch(0.03, 0.70), touch(0.03, 0.38), Frame::default()] {
             assert!(!state.receive_report(Some(frame), 0, 21, now));
         }
+        assert_eq!(state.view.feedback, (draft > 0).then_some("Typing pause"));
         assert_eq!(state.view.volume, Some(if draft == 0 { 70 } else { 50 }));
         state.preview_settings(None).unwrap();
         assert_eq!(state.gesture_settings(), saved);
         assert!(state.last_key.is_none());
         assert!(state.delivery.next(now).is_none());
     }
+}
+
+#[test]
+fn calibration_collects_three_clean_lifts_and_never_dispatches_a_level() {
+    let now = Instant::now();
+    for (side, x) in [(Edge::Left, 0.22), (Edge::Right, 0.78)] {
+        let mut state = Runtime::default();
+        let draft = Settings { typing_ms: 500, ..Settings::default() };
+        state.preview_settings(Some(draft)).unwrap();
+        state.calibrate(Some(side)).unwrap();
+        assert!(state.preview_settings(None).is_err());
+        for (i, (from, to)) in [(0.8, 0.4), (0.2, 0.3), (0.98, 0.02), (0.1, 0.8)].into_iter().enumerate() {
+            for frame in [touch(x, from), touch(x, to)] {
+                assert!(!state.receive(Ok(frame), now));
+            }
+            assert_eq!(state.view.calibration.as_ref().unwrap().samples.len(), i);
+            assert!(!state.receive(Ok(Frame::default()), now));
+        }
+        let data = serde_json::to_value(state.view.calibration.as_ref().unwrap()).unwrap();
+        assert_eq!(data["samples"].as_array().unwrap().len(), 3);
+        assert_eq!(data["samples"][0], serde_json::json!({ "x": x, "y": 0.8_f32, "travel": 0.4_f32 }));
+        assert!(data.get("stroke").is_none());
+        assert_eq!((state.view.volume, state.view.brightness), (Some(50), Some(50)));
+        assert!(state.delivery.next(now).is_none());
+        assert!(state.indicator(now).is_none());
+        state.calibrate(None).unwrap();
+        assert!(state.view.calibration.is_none());
+        assert_eq!(state.view.preview, Some(draft));
+        assert!(!state.view.live);
+        state.configure(Settings::default(), true);
+        assert!(state.calibrate(Some(side)).is_err());
+        assert!(state.view.live);
+        assert!(state.view.calibration.is_none());
+    }
+}
+
+#[test]
+fn rejected_samples_require_lift_and_leave_room_for_a_retry() {
+    let now = Instant::now();
+    let mut other = touch(0.04, 0.2);
+    other.touches[0].id += 1;
+    let mut multi = touch(0.04, 0.5);
+    multi.touches.push(Touch { id: 8, x: 0.4, y: 0.1 });
+    let click = Frame { blocked: true, ..touch(0.04, 0.5) };
+    for (frame, reason) in [
+        (Some(multi), "Second finger"), (None, "Second finger"), (Some(click), "Click"),
+        (Some(other), "Touch interrupted"), (Some(touch(f32::NAN, 0.2)), "Touch interrupted"),
+        (Some(touch(0.12, 0.68)), "Moved sideways"),
+    ] {
+        let mut state = Runtime::default();
+        state.calibrate(Some(Edge::Left)).unwrap();
+        state.receive(Ok(touch(0.04, 0.7)), now);
+        state.receive_report(frame, 0, 0, now);
+        for end in [0.5, 0.1] {
+            state.receive(Ok(touch(0.04, end)), now);
+        }
+        state.receive(Ok(Frame::default()), now);
+        let session = state.view.calibration.as_ref().unwrap();
+        assert!(session.samples.is_empty());
+        assert!(session.message.unwrap().starts_with(reason));
+        for frame in [touch(0.04, 0.8), touch(0.04, 0.2), Frame::default()] {
+            state.receive(Ok(frame), now);
+        }
+        assert_eq!(state.view.calibration.as_ref().unwrap().samples.len(), 1);
+        state.calibrate(Some(Edge::Left)).unwrap();
+        assert!(state.view.calibration.as_ref().unwrap().samples.is_empty());
+    }
+}
+
+#[test]
+fn calibration_discards_short_outside_paused_and_interrupted_swipes() {
+    let now = Instant::now();
+    let mut state = Runtime::default();
+    state.preview_settings(Some(Settings { typing_ms: 100, ..Settings::default() })).unwrap();
+    state.calibrate(Some(Edge::Right)).unwrap();
+    for (x, end, reason) in [(0.9, 0.8, "Too short"), (0.9, 0.71, "Too short"), (0.7799, 0.2, "Started outside")] {
+        for frame in [touch(x, 0.8), touch(x, end), Frame::default()] {
+            state.receive(Ok(frame), now);
+        }
+        assert!(state.view.calibration.as_ref().unwrap().message.unwrap().starts_with(reason));
+    }
+    state.key(false, 0);
+    state.receive(Ok(touch(0.9, 0.8)), now);
+    assert!(state.view.calibration.as_ref().unwrap().message.unwrap().starts_with("Typing pause"));
+    state.receive(Ok(Frame::default()), now);
+    for frame in [touch(0.9, 0.8), touch(0.9, 0.2)] {
+        state.receive_report(Some(frame), 0, 100, now);
+    }
+    state.receive(Ok(Frame::default()), now + INPUT_TIMEOUT);
+    let session = state.view.calibration.as_ref().unwrap();
+    assert!(session.message.unwrap().starts_with("Touch interrupted"));
+    assert!(session.samples.is_empty());
+    state.receive_report(Some(touch(0.9, 0.8)), 0, 400, now + at(400));
+    state.calibrate(None).unwrap();
+    state.receive_report(Some(touch(0.9, 0.1)), 0, 410, now + at(410));
+    assert!(state.view.calibration.is_none());
+    assert_eq!(state.view.brightness, Some(50));
+    assert!(state.delivery.next(now + at(410)).is_none());
 }
 
 #[derive(serde::Deserialize)]

@@ -21,7 +21,7 @@ window.state = {
     right: {action: 'volume', width: 12, sensitivity: 3, reverse: false},
     linked: false, startup: false, remember_live: false, indicator: true,
     hold: false, typing_ms: 0},
-  preview: null,
+  preview: null, calibration: null, feedback: null,
   status: 'Touchpad connected', live: true, reading: false, volume: 40,
   brightness: 70, muted: false, hold_available: false, recovery: false,
   touches: [], edge: null, error: null
@@ -33,6 +33,13 @@ window.__TAURI_INTERNALS__ = {invoke: async (cmd, args) => {
     if (window.offline) throw Error('Disconnected');
     return structuredClone(state);
   }
+  if (cmd === 'calibrate') {
+    if (state.live) throw 'Already live';
+    state.calibration = args.side ? {side: args.side, samples: [], message: null} : null;
+    state.feedback = null;
+    return structuredClone(state);
+  }
+  if (state.calibration) throw 'Finish calibration first';
   if (cmd === 'preview_settings') {
     if (state.live) throw 'Already live';
     drafts.push(args.settings);
@@ -102,6 +109,79 @@ class DesktopUI(unittest.TestCase):
 
     def boundary(self, side):
         return self.page.get_by_role("slider", name=side + " boundary")
+
+    def test_calibration_retry_and_cancel_keep_the_prior_draft(self):
+        self.in_preview()
+        self.boundary("Right").press("End")
+        self.button("Calibrate").click()
+        expect(self.button("Live")).to_be_disabled()
+        expect(self.button("Windows settings")).to_be_disabled()
+        expect(self.button("Apply changes")).to_have_count(0)
+        self.page.evaluate("""() => {
+          state.calibration.samples = [{x: .88, y: .7, travel: .4}];
+          state.calibration.message = 'Second finger detected. Use one finger.';
+        }""")
+        expect(self.page.locator(".sample-start")).to_have_count(1)
+        expect(self.page.locator(".guide")).to_contain_text("Second finger detected")
+        expect(self.button("Try in Preview")).to_have_count(0)
+        self.button("Start over").click()
+        expect(self.page.locator(".sample-start")).to_have_count(0)
+        self.assertEqual(self.page.evaluate("state.calibration.side"), "right")
+        self.button("Cancel").click()
+        expect(self.boundary("Right")).to_have_attribute("aria-valuenow", "22")
+        self.assertEqual(self.page.evaluate("[state.calibration, state.preview.right.width, writes]"), [None, 22, []])
+
+    def test_calibration_trials_skip_reset_and_explicit_apply(self):
+        self.in_preview(1.5)
+        self.button("Calibrate").click()
+        self.page.evaluate("""state.calibration.samples = [
+          {x:.06, y:.9, travel:.88}, {x:.121, y:.2, travel:.36}, {x:.08, y:.7, travel:.32}
+        ]""")
+        expect(self.page.locator(".sample-start")).to_have_count(3)
+        expect(self.page.locator(".guide")).to_contain_text("12% → 13%")
+        expect(self.page.locator(".guide")).to_contain_text("12 points per swipe (closest speed)")
+        points = self.page.get_by_role("spinbutton", name="Points per swipe")
+        points.fill("0")
+        expect(self.button("Try in Preview")).to_be_disabled()
+        points.fill("30")
+        self.button("Try in Preview").click()
+        self.page.wait_for_function("state.preview?.left.sensitivity === 4")
+        self.assertEqual(self.page.evaluate("[state.calibration, state.settings.left.width, writes]"), [None, 12, []])
+        self.page.evaluate("state.feedback = 'Started outside the strip'")
+        expect(self.page.locator(".guide")).to_contain_text("Started outside the strip")
+        self.button("Calibrate right").click()
+        expect(self.page.locator(".guide")).to_contain_text("Right edge")
+        self.button("Cancel").click()
+        self.button("Skip right edge").click()
+        expect(self.boundary("Left")).to_have_attribute("aria-valuenow", "13")
+        self.boundary("Right").press("End")
+        self.button("Reset right edge tuning").click()
+        self.button("Apply changes").click()
+        expect(self.button("Live")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("writes.map(w => w[0])"), ["save_settings"])
+        self.assertEqual(self.page.evaluate("[state.settings.left.width, state.settings.right.width, state.live]"),
+                         [13, 12, False])
+
+    def test_review_both_calibrated_edges_and_discard_without_writing(self):
+        self.in_preview()
+        self.button("Link from left").click()
+        for start, x in [("Calibrate", .13), ("Calibrate right", .78)]:
+            self.button(start).click()
+            expect(self.page.locator(".sample-strip")).to_be_visible()
+            self.page.evaluate("""x => {
+              state.calibration.samples = [.31, .36, .4].map(travel => ({x, y:.7, travel}));
+            }""", x)
+            self.button("Try in Preview").click()
+        expect(self.page.locator(".comparison span")).to_have_text([
+            "Left 12% Normal → 13% Slowest", "Right 12% Normal → 22% Slowest",
+        ])
+        expect(self.button("Apply changes")).to_be_enabled()
+        self.assertFalse(self.page.evaluate("state.preview.linked"))
+        self.button("Discard").click()
+        expect(self.button("Live")).to_be_enabled()
+        for side in ("Left", "Right"):
+            expect(self.boundary(side)).to_have_attribute("aria-valuenow", "12")
+        self.assertEqual(self.page.evaluate("[state.calibration, state.preview, writes]"), [None, None, []])
 
     def test_stalled_preview_times_out_and_retry_can_finish(self):
         self.in_preview()

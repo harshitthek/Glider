@@ -9,7 +9,7 @@ mod runtime;
 mod config;
 
 use config::Config;
-use gesture::Settings;
+use gesture::{Edge, Settings};
 use runtime::{Shared, Snapshot};
 use tauri::{menu::{MenuBuilder, MenuItemBuilder}, tray::TrayIconBuilder, AppHandle, Manager, State};
 
@@ -24,6 +24,15 @@ fn show(app: &AppHandle) {
 #[tauri::command]
 fn snapshot(state: State<'_, Shared>) -> Snapshot {
     state.lock().unwrap().view.clone()
+}
+
+#[tauri::command]
+fn calibrate(side: Option<Edge>, state: State<'_, Shared>, file: State<'_, Config>) -> Result<Snapshot, String> {
+    // A concurrent mode switch may be persisting its startup mode outside the runtime lock.
+    let _write = file.lock.lock().unwrap();
+    let mut guard = state.lock().unwrap();
+    guard.calibrate(side)?;
+    Ok(guard.view.clone())
 }
 
 #[tauri::command]
@@ -45,6 +54,7 @@ fn save_settings(
 ) -> Result<Snapshot, String> {
     let mut sign_in = file.lock.lock().unwrap();
     let previous = state.lock().unwrap().view.clone();
+    if previous.calibration.is_some() { return Err("Finish calibration before saving.".into()); }
     if previous.recovery && !recover { return Err("Confirm settings recovery first.".into()); }
     if !settings.valid() { return Err("Gesture settings are out of range.".into()); }
     if let Err(error) = sign_in.save(
@@ -71,6 +81,10 @@ fn set_live(live: bool, state: State<'_, Shared>, file: State<'_, Config>) -> Re
     let _write = file.lock.lock().unwrap();
     let settings = {
         let mut guard = state.lock().unwrap();
+        if guard.view.calibration.is_some() {
+            if live { return Err("Finish calibration before switching to Live.".into()); }
+            return Ok(guard.view.clone());
+        }
         if live && guard.view.recovery { return Err("Recover your settings before enabling Live.".into()); }
         if live && guard.view.preview.is_some() {
             return Err("Apply or discard your changes before switching to Live.".into());
@@ -100,9 +114,14 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::Focused(true)) {
+            if let tauri::WindowEvent::Focused(focused) = event {
                 if let Some(state) = window.try_state::<Shared>() {
-                    state.lock().unwrap().refresh_levels();
+                    let mut guard = state.lock().unwrap();
+                    if *focused {
+                        guard.refresh_levels();
+                    } else if guard.view.calibration.is_some() {
+                        let _ = guard.calibrate(None);
+                    }
                 }
             }
         })
@@ -151,7 +170,7 @@ fn main() {
             runtime::start(state);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![snapshot, preview_settings, save_settings, set_live])
+        .invoke_handler(tauri::generate_handler![snapshot, calibrate, preview_settings, save_settings, set_live])
         .run(tauri::generate_context!())
         .expect("Gliscor could not start");
 }

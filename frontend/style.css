@@ -177,6 +177,27 @@ option { background: #f6f6f3; color: #20211d }
 .contact.on-edge { background: var(--signal); box-shadow: 0 0 0 8px #ff69294d }
 .coords { position: absolute; bottom: 8%; right: 15%; left: 15%; text-align: center;
   font: 12px/1 var(--mono); white-space: pre; pointer-events: none; text-shadow: 0 1px 3px #000 }
+.sample-map,.sample-strip,.sample-count,.sample-start { position: absolute; display: grid; place-items: center }
+.sample-map { inset: 0; background: radial-gradient(#ffffff24 .7px,transparent 1px) center/13px 13px }
+.sample-strip { inset-block: 0; color: #ff8853; font-size: 46px; background: #ff602b26 }
+.sample-strip.left { left: 0; border-right: 1px solid #ff733d }
+.sample-strip.right { right: 0; border-left: 1px solid #ff733d }
+.sample-count { gap: 8px; color: #dddcd6; font-size: 13px }
+.sample-count strong { color: white; font: 500 44px/1 Bahnschrift, sans-serif }
+.sample-count strong span { color: #c3c3bc; font-size: 22px }
+.sample-start { transform: translate(-50%,-50%); width: 23px; height: 23px; border-radius: 50%;
+  background: #ff894d; box-shadow: 0 0 0 2px #2c211b; font: bold 13px var(--mono); color: #211b19 }
+.guide { display: grid; gap: 12px; padding: 15px 0; border-block: 1px solid var(--line) }
+.guide-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap }
+.guide h2 { font-size: 17px; letter-spacing: -.35px }
+.guide small { display: block; margin-top: 3px; font-size: 13px; color: var(--sub) }
+.comparison span { display: inline-block; margin-right: 20px; font-weight: 600 }
+.guide b,.guide label { font-weight: 600 }
+.guide input { width: 67px; font: 16px var(--mono); margin-left: 10px; padding: 6px;
+  background: #fafaf6; border: 1px solid #8c8d84; border-radius: 6px; cursor: text }
+.guide input:invalid { border-color: #ab3800 }
+.calibrate { color: #993400 }
+.reset-edge { min-width: 28px }
 .tuning {
   display: grid; grid-template-columns: 1.15fr 1fr auto; align-items: center;
   gap: 15px clamp(24px,5vw,74px); padding: 14px 0 12px;
@@ -274,6 +295,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-sele
   :root { --gutter: 20px }
   .instrument { gap: 17px; grid-template-columns: 114px 1fr 114px }
   .tuning { gap: 12px 21px }
+  .edge-tools { gap: 12px }
+  .edge-picker button { min-width: 94px }
   .channel output { font-size: 42px }
   .caption,.direction,.caption b,.swap { font-size: 13px }
   .key { padding: 0 11px }
@@ -287,6 +310,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-sele
   header { min-height: 65px }
   .instrument { padding: 12px 0 }
   .tuning { padding: 9px 0 5px; row-gap: 8px }
+  .guide { padding: 10px 0; gap: 8px }
   .pad { max-height: max(193px,calc(100vh - 285px)); min-height: 193px }
   .channel { gap: 13px }
   .display { gap: 6px }

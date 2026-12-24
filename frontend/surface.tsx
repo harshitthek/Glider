@@ -1,5 +1,5 @@
 import { useRef, type PointerEvent, type CSSProperties } from 'react'
-import { demoEdge, demoSwipe, tune, type Edge, type Settings, type Snapshot } from './model'
+import { calibrationWidth, demoEdge, demoSwipe, tune, type Edge, type Settings, type Snapshot } from './model'
 
 type Editor = {
   selected: Edge
@@ -96,7 +96,7 @@ function Rail({ view, side }: { view: Snapshot; side: Edge }) {
 export function Surface({ view, demo, change, ...editor }: Editor & {
   view: Snapshot; demo: boolean; change: (view: Snapshot) => void
 }) {
-  const { touches, edge } = view
+  const { touches, edge, calibration } = view
   const settings = view.live ? view.settings : editor.settings
   const drag = useRef<{ id: number; y: number; move: ReturnType<typeof demoSwipe>; edge: Edge | null; settings: Settings } | null>(null)
   function pointer(e: PointerEvent<HTMLDivElement>) {
@@ -144,6 +144,21 @@ export function Surface({ view, demo, change, ...editor }: Editor & {
       style={{ '--left': settings.left.width + '%', '--right': settings.right.width + '%' } as CSSProperties}
       onPointerDown={pointer} onPointerMove={pointer} onPointerUp={pointer}
       onPointerCancel={pointer} onLostPointerCapture={pointer}>
+      {calibration ? <div className="sample-map" aria-hidden>
+        <div className={'sample-strip ' + calibration.side}
+          style={{ width: (calibrationWidth(calibration) ?? 22) + '%' }}>
+          {calibration.samples.length < 3 && '↕'}
+        </div>
+        <div className="sample-count">
+          <strong>{calibration.samples.length}<span> / 3</span></strong>
+          <span>{calibration.samples.length === 3 ? 'Swipes recorded' : 'One finger'}</span>
+        </div>
+        {calibration.samples.map((sample, i) =>
+          <i className="sample-start" key={i} style={{
+            left: 'clamp(15px, ' + percent(sample.x) + ', 100% - 15px)',
+            top: 'clamp(15px, ' + percent(sample.y) + ', 100% - 15px)',
+          }}>{i + 1}</i>)}
+      </div> : <>
       <div className="glass" aria-hidden>
         <div className="fiducials"><i /><i /><i /><i /></div>
         <svg className="wave" viewBox="0 0 400 220" preserveAspectRatio="none" fill="none"
@@ -155,6 +170,7 @@ export function Surface({ view, demo, change, ...editor }: Editor & {
       <Rail view={{ ...view, settings }} side="right" />
       <Boundary side="left" {...editor} />
       <Boundary side="right" {...editor} />
+      </>}
       {origin && <div className="scan" style={{ left: percent(origin.x), top: percent(origin.y) }} />}
       {touches.length > 0 && <div className="coords">{origin
         ? 'X ' + percent(origin.x) + '    Y ' + percent(origin.y) : 'Lift all fingers'}</div>}
