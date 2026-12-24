@@ -23,6 +23,7 @@ function App() {
   const preferences = useRef<HTMLDialogElement>(null)
   const [beforeDialog, setBeforeDialog] = useState<Settings | null>(null)
   const version = useRef(0)
+  const [pollCycle, setPollCycle] = useState(0)
 
   useEffect(() => {
     if (!desktop) return
@@ -47,7 +48,7 @@ function App() {
     }
     void poll()
     return () => { closed = true; clearTimeout(timer) }
-  }, [])
+  }, [pollCycle])
 
   async function commit(save: boolean, recover = false) {
     if (!desktop || !ready || busy) return
@@ -58,13 +59,17 @@ function App() {
       const next = save
         ? await invoke<Snapshot>('save_settings', { settings: pending ?? view.settings, recover })
         : await invoke<Snapshot>('set_live', { live: !view.live })
-      version.current++
+      setOffline(false)
       setView(next)
       if (save) setPending(null)
       preferences.current?.close()
     } catch (err) {
       setError(String(err))
+      // A pause can take effect even when saving the startup mode fails.
+      // Read the actual mode without waiting on a pre-pause snapshot.
+      setPollCycle(cycle => cycle + 1)
     } finally {
+      version.current++
       setBusy(false)
     }
   }

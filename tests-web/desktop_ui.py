@@ -127,6 +127,54 @@ class DesktopUI(unittest.TestCase):
         expect(self.button("Live")).to_be_enabled()
         self.assertEqual(self.page.evaluate("writes"), [["set_live", {"live": False}]])
 
+    def start_pause_with_overlapping_read(self):
+        self.open_desktop()
+        self.page.evaluate("""() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = (cmd, args) => {
+            if (cmd === 'set_live') {
+              return new Promise((resolve, reject) => {
+                window.finishPause = async fail => {
+                  const paused = await invoke(cmd, args);
+                  if (fail) reject('Could not save startup mode');
+                  else resolve(paused);
+                };
+              });
+            }
+            if (cmd !== 'snapshot' || !window.finishPause) return invoke(cmd, args);
+            if (!window.finishRead) {
+              const live = structuredClone(state);
+              return new Promise((resolve, reject) => {
+                window.finishRead = fail => fail ? reject(Error('Read failed')) : resolve(live);
+              });
+            }
+            // Only a read explicitly restarted after a failed pause can recover the view.
+            if (window.allowRefresh) return invoke(cmd, args);
+            return new Promise(() => {});
+          };
+        }""")
+        self.button("Preview").click()
+        self.page.wait_for_function("!!window.finishRead")
+
+    def test_pause_failure_refreshes_before_the_old_live_read_returns(self):
+        self.start_pause_with_overlapping_read()
+        self.page.evaluate("window.allowRefresh = true; window.finishPause(true)")
+        expect(self.page.locator("footer .note")).to_contain_text("Could not save startup mode")
+        expect(self.button("Preview")).to_have_attribute("aria-pressed", "true")
+        self.page.evaluate("window.allowRefresh = false; window.finishRead(false)")
+        expect(self.button("Preview")).to_have_attribute("aria-pressed", "true")
+        self.assertEqual(self.page.evaluate("writes"), [["set_live", {"live": False}]])
+
+    def test_successful_pause_clears_a_read_error_during_the_command(self):
+        self.start_pause_with_overlapping_read()
+        self.page.evaluate("window.finishRead(true)")
+        expect(self.page.locator("footer .note")).to_contain_text("Cannot reach")
+        self.page.evaluate("window.finishPause(false)")
+        expect(self.button("Preview")).to_have_attribute("aria-pressed", "true")
+        expect(self.button("Live")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("writes"), [["set_live", {"live": False}]])
+
     def test_failed_save_preserves_draft_and_retry_applies_once(self):
         self.open_desktop()
         self.button("Windows settings").click()
