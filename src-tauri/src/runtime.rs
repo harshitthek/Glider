@@ -18,6 +18,7 @@ pub struct Snapshot {
     pub settings: Settings,
     pub preview: Option<Settings>,
     pub calibration: Option<calibration::Calibration>,
+    pub calibration_epoch: u64,
     pub feedback: Option<&'static str>,
     pub live: bool,
     pub status: &'static str,
@@ -35,7 +36,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
-            settings: Settings::default(), preview: None, calibration: None, feedback: None,
+            settings: Settings::default(), preview: None, calibration: None, calibration_epoch: 0, feedback: None,
             live: false, status: "Waiting for touch",
             touches: vec![], edge: None, volume: Some(50), brightness: Some(50), error: None,
             muted: false, hold_available: false, recovery: false, reading: false,
@@ -132,8 +133,28 @@ impl Runtime {
             now.duration_since(shown) < Duration::from_millis(1200)).then_some(value)
     }
 
-    pub fn calibrate(&mut self, side: Option<Edge>) -> Result<(), &'static str> {
+    pub fn request_calibration(
+        &mut self, side: Option<Edge>, epoch: u64, deadline: u64, now: u64, focused: bool,
+    ) -> Result<(), &'static str> {
+        if epoch != self.view.calibration_epoch || now >= deadline {
+            return Err("Calibration request expired. Try again.");
+        }
+        if side.is_some() && !focused { return Err("Focus Gliscor before calibrating."); }
+        self.calibrate(side)
+    }
+
+    pub fn lost_focus(&mut self) {
+        // Invalidate requests that have not reached the runtime yet, even if
+        // focus returns before the next UI poll.
+        self.view.calibration_epoch += 1;
+        if self.view.calibration.take().is_some() {
+            self.cancel(!matches!(self.gesture, Gesture::Idle));
+        }
+    }
+
+    fn calibrate(&mut self, side: Option<Edge>) -> Result<(), &'static str> {
         if self.view.live { return Err("Calibration is only available in Preview."); }
+        self.view.calibration_epoch += 1;
         let until_lift = !self.view.touches.is_empty() || !matches!(self.gesture, Gesture::Idle);
         self.cancel(until_lift);
         self.view.calibration = side.map(|side| calibration::Calibration::new(side, until_lift));
@@ -159,6 +180,7 @@ impl Runtime {
     pub fn configure(&mut self, settings: Settings, live: bool) {
         self.cancel(!matches!(self.gesture, Gesture::Idle));
         self.view.preview = None;
+        self.view.calibration_epoch += 1;
         self.view.calibration = None;
         if live != self.view.live {
             self.view.volume = (!live).then_some(50);
@@ -231,8 +253,7 @@ impl Runtime {
         if !self.view.live {
             match self.gesture {
                 Gesture::Ignored(reason) => self.view.feedback = Some(reason.message()),
-                Gesture::Tracking { .. } => self.view.feedback = None,
-                Gesture::Idle => {}
+                Gesture::Tracking { .. } | Gesture::Idle => self.view.feedback = None,
             }
         }
         self.view.touches = frame.touches;

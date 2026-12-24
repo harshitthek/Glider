@@ -20,10 +20,12 @@ fn preview_uses_draft_typing_pause_for_keys_and_new_contacts() {
         assert_eq!(state.gesture_settings().typing_ms, draft);
         state.key(false, 20);
         assert_eq!(state.last_key, (draft > 0).then_some(20));
-        for frame in [touch(0.03, 0.70), touch(0.03, 0.38), Frame::default()] {
+        for frame in [touch(0.03, 0.70), touch(0.03, 0.38)] {
             assert!(!state.receive_report(Some(frame), 0, 21, now));
         }
         assert_eq!(state.view.feedback, (draft > 0).then_some("Typing pause"));
+        assert!(!state.receive_report(Some(Frame::default()), 0, 22, now));
+        assert_eq!(state.view.feedback, None);
         assert_eq!(state.view.volume, Some(if draft == 0 { 70 } else { 50 }));
         state.preview_settings(None).unwrap();
         assert_eq!(state.gesture_settings(), saved);
@@ -50,7 +52,9 @@ fn calibration_collects_three_clean_lifts_and_never_dispatches_a_level() {
         }
         let data = serde_json::to_value(state.view.calibration.as_ref().unwrap()).unwrap();
         assert_eq!(data["samples"].as_array().unwrap().len(), 3);
-        assert_eq!(data["samples"][0], serde_json::json!({ "x": x, "y": 0.8_f32, "travel": 0.4_f32 }));
+        assert_eq!(data["samples"][0], serde_json::json!({
+            "x": x, "y": 0.8_f32, "travel": 0.4_f32, "min_width": 20,
+        }));
         assert!(data.get("stroke").is_none());
         assert_eq!((state.view.volume, state.view.brightness), (Some(50), Some(50)));
         assert!(state.delivery.next(now).is_none());
@@ -63,6 +67,72 @@ fn calibration_collects_three_clean_lifts_and_never_dispatches_a_level() {
         assert!(state.calibrate(Some(side)).is_err());
         assert!(state.view.live);
         assert!(state.view.calibration.is_none());
+    }
+}
+
+#[test]
+fn calibration_rejects_expired_and_superseded_commands_before_mutating() {
+    let mut state = Runtime::default();
+    let first = state.view.calibration_epoch;
+    for now in [4000, 4001] {
+        assert!(state.request_calibration(Some(Edge::Left), first, 4000, now, true).is_err());
+        assert!(state.view.calibration.is_none());
+        assert_eq!(state.view.calibration_epoch, first);
+    }
+    state.request_calibration(Some(Edge::Right), first, 8000, 7999, true).unwrap();
+    for stale in [None, Some(Edge::Left)] {
+        assert!(state.request_calibration(stale, first, 9000, 8000, true).is_err());
+        assert_eq!(state.view.calibration.as_ref().unwrap().side, Edge::Right);
+        assert_eq!(state.view.calibration_epoch, first + 1);
+    }
+}
+
+#[test]
+fn focus_loss_invalidates_pending_starts_and_discards_an_active_swipe() {
+    let mut state = Runtime::default();
+    let now = Instant::now();
+    let side = Some(Edge::Left);
+    let first = state.view.calibration_epoch;
+    assert!(state.request_calibration(side, first, 4000, 0, false).is_err());
+    state.lost_focus();
+    assert!(state.request_calibration(side, first, 4000, 1, true).is_err());
+    assert!(state.view.calibration.is_none());
+    state.request_calibration(side, state.view.calibration_epoch, 4000, 2, true).unwrap();
+    state.receive(Ok(touch(0.04, 0.8)), now);
+    state.lost_focus();
+    assert!(state.view.calibration.is_none());
+    state.receive(Ok(touch(0.04, 0.3)), now + at(2));
+    state.receive(Ok(Frame::default()), now + at(3));
+    assert_eq!(state.view.volume, Some(50));
+    assert_eq!(state.view.feedback, None);
+    assert!(state.delivery.next(now + at(3)).is_none());
+}
+
+#[test]
+fn calibration_fits_a_curve_even_when_the_finger_returns_to_its_starting_inset() {
+    let now = Instant::now();
+    for (side, start, middle) in [(Edge::Left, 0.12, 0.15), (Edge::Right, 0.88, 0.85)] {
+        let mut state = Runtime::default();
+        state.calibrate(Some(side)).unwrap();
+        for x in [start, middle] {
+            for frame in [touch(start, 0.8), touch(x, 0.6), touch(start, 0.4), Frame::default()] {
+                state.receive(Ok(frame), now);
+            }
+        }
+        let data = serde_json::to_value(state.view.calibration.as_ref().unwrap()).unwrap();
+        assert_eq!(data["samples"][0]["min_width"], 10);
+        assert_eq!(data["samples"][1]["min_width"], 13);
+        state.calibrate(None).unwrap();
+        for width in [12, 13] {
+            let mut settings = Settings::default();
+            settings.left.width = width;
+            settings.right.width = width;
+            state.preview_settings(Some(settings)).unwrap();
+            state.receive(Ok(touch(start, 0.8)), now);
+            state.receive(Ok(touch(middle, 0.6)), now);
+            assert_eq!(state.view.edge, (width == 13).then_some(side));
+            state.receive(Ok(Frame::default()), now);
+        }
     }
 }
 

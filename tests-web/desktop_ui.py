@@ -21,7 +21,7 @@ window.state = {
     right: {action: 'volume', width: 12, sensitivity: 3, reverse: false},
     linked: false, startup: false, remember_live: false, indicator: true,
     hold: false, typing_ms: 0},
-  preview: null, calibration: null, feedback: null,
+  preview: null, calibration: null, calibration_epoch: 0, feedback: null,
   status: 'Touchpad connected', live: true, reading: false, volume: 40,
   brightness: 70, muted: false, hold_available: false, recovery: false,
   touches: [], edge: null, error: null
@@ -35,6 +35,8 @@ window.__TAURI_INTERNALS__ = {invoke: async (cmd, args) => {
   }
   if (cmd === 'calibrate') {
     if (state.live) throw 'Already live';
+    if (args.epoch !== state.calibration_epoch || !(args.deadline > Date.now())) throw 'Expired request';
+    state.calibration_epoch++;
     state.calibration = args.side ? {side: args.side, samples: [], message: null} : null;
     state.feedback = null;
     return structuredClone(state);
@@ -110,6 +112,34 @@ class DesktopUI(unittest.TestCase):
     def boundary(self, side):
         return self.page.get_by_role("slider", name=side + " boundary")
 
+    def test_calibration_ack_after_focus_loss_cannot_reopen_the_guide(self):
+        self.in_preview()
+        self.page.evaluate("""() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = async (cmd, args) => {
+            const result = await invoke(cmd, args);
+            if (cmd !== 'calibrate') return result;
+            state.calibration = null;
+            state.calibration_epoch++;
+            state.brightness = 41;
+            return new Promise(resolve => { window.releaseStart = () => resolve(result); });
+          };
+        }""")
+        self.button("Calibrate").click()
+        self.page.wait_for_function("!!window.releaseStart")
+        expect(self.page.locator(".channel.left output")).to_have_text("41%")
+        self.page.evaluate("""() => {
+          window.reopened = false;
+          new MutationObserver(records => {
+            if (records.some(r => Array.from(r.addedNodes).some(n => n.matches?.('.guide'))))
+              window.reopened = true;
+          }).observe(document.querySelector('main'), {subtree:true, childList:true});
+          window.releaseStart();
+        }""")
+        expect(self.button("Calibrate")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("[window.reopened, state.calibration, writes]"), [False, None, []])
+
     def test_calibration_retry_and_cancel_keep_the_prior_draft(self):
         self.in_preview()
         self.boundary("Right").press("End")
@@ -118,7 +148,7 @@ class DesktopUI(unittest.TestCase):
         expect(self.button("Windows settings")).to_be_disabled()
         expect(self.button("Apply changes")).to_have_count(0)
         self.page.evaluate("""() => {
-          state.calibration.samples = [{x: .88, y: .7, travel: .4}];
+          state.calibration.samples = [{x: .88, y: .7, travel: .4, min_width: 10}];
           state.calibration.message = 'Second finger detected. Use one finger.';
         }""")
         expect(self.page.locator(".sample-start")).to_have_count(1)
@@ -135,7 +165,8 @@ class DesktopUI(unittest.TestCase):
         self.in_preview(1.5)
         self.button("Calibrate").click()
         self.page.evaluate("""state.calibration.samples = [
-          {x:.06, y:.9, travel:.88}, {x:.121, y:.2, travel:.36}, {x:.08, y:.7, travel:.32}
+          {x:.06, y:.9, travel:.88, min_width:6}, {x:.12, y:.2, travel:.36, min_width:13},
+          {x:.08, y:.7, travel:.32, min_width:6}
         ]""")
         expect(self.page.locator(".sample-start")).to_have_count(3)
         expect(self.page.locator(".guide")).to_contain_text("12% → 13%")
@@ -149,6 +180,8 @@ class DesktopUI(unittest.TestCase):
         self.assertEqual(self.page.evaluate("[state.calibration, state.settings.left.width, writes]"), [None, 12, []])
         self.page.evaluate("state.feedback = 'Started outside the strip'")
         expect(self.page.locator(".guide")).to_contain_text("Started outside the strip")
+        self.page.evaluate("state.feedback = null")
+        expect(self.page.locator(".guide")).to_contain_text("Swipe up and down")
         self.button("Calibrate right").click()
         expect(self.page.locator(".guide")).to_contain_text("Right edge")
         self.button("Cancel").click()
@@ -169,7 +202,7 @@ class DesktopUI(unittest.TestCase):
             self.button(start).click()
             expect(self.page.locator(".sample-strip")).to_be_visible()
             self.page.evaluate("""x => {
-              state.calibration.samples = [.31, .36, .4].map(travel => ({x, y:.7, travel}));
+              state.calibration.samples = [.31, .36, .4].map(travel => ({x, y:.7, travel, min_width:10}));
             }""", x)
             self.button("Try in Preview").click()
         expect(self.page.locator(".comparison span")).to_have_text([
@@ -220,20 +253,25 @@ class DesktopUI(unittest.TestCase):
         self.assertEqual(self.page.evaluate("[state.preview.left.width, state.preview.right.width, writes]"), [6, 22, []])
 
     def test_late_preview_reply_does_not_restore_a_pre_pause_snapshot(self):
-        self.in_preview()
-        self.page.evaluate("""() => {
+        for delayed in ("preview_settings", "snapshot"):
+            with self.subTest(delayed=delayed):
+                self.in_preview()
+                self.check_delayed_pause(delayed)
+
+    def check_delayed_pause(self, delayed):
+        self.page.evaluate("""delayed => {
           const bridge = window.__TAURI_INTERNALS__;
           const invoke = bridge.invoke;
           bridge.invoke = async (cmd, args) => {
             const result = await invoke(cmd, args);
-            if (cmd === 'preview_settings' && !window.releaseAck) {
+            if (cmd === delayed && state.preview && !window.releaseAck) {
               state.preview = null;
               state.brightness = 41;
               return new Promise(resolve => { window.releaseAck = () => resolve(result); });
             }
             return result;
           };
-        }""")
+        }""", delayed)
         self.boundary("Left").press("Home")
         self.page.wait_for_function("!!window.releaseAck")
         expect(self.page.locator(".channel.left output")).to_have_text("41%")

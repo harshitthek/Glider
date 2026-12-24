@@ -7,9 +7,9 @@ import {
 
 const swipes = JSON.parse(readFileSync(new URL('./swipes.json', import.meta.url), 'utf8'))
 const samples = [
-  { x: .06, y: .9, travel: .88 },
-  { x: .121, y: .2, travel: .36 },
-  { x: .08, y: .7, travel: .32 },
+  { x: .06, y: .9, travel: .88, min_width: 6 },
+  { x: .121, y: .2, travel: .36, min_width: 10 },
+  { x: .08, y: .7, travel: .32, min_width: 6 },
 ]
 
 test('calibration uses median travel, includes each start and replays all speeds in both directions', () => {
@@ -37,11 +37,24 @@ test('calibration uses median travel, includes each start and replays all speeds
 
 test('calibration includes both 22% cutoffs and reports the nearest achievable change', () => {
   for (const [side, x, width] of [['left', 0, 6], ['right', 1, 6], ['left', .22, 22], ['right', .78, 22]]) {
-    const input = { side, samples: samples.map(p => ({ ...p, x, travel: .4 })) }
+    const input = { side, samples: samples.map(p => ({ ...p, x, travel: .4, min_width: 6 })) }
     const low = proposeCalibration(defaults, input, 10)
     assert.equal(low.settings[side].width, width)
     assert.equal(low.achievable, 12)
     assert.equal(proposeCalibration(defaults, input, 50).achievable, 44)
+  }
+})
+
+test('one curved stroke can widen a strip without penalizing straight strokes', () => {
+  for (const [side, x] of [['left', .12], ['right', .88]]) {
+    const input = { side, samples: samples.map(p => ({ ...p, x, min_width: 10 })) }
+    assert.equal(proposeCalibration(defaults, input, 10).settings[side].width, 12)
+    input.samples[1].min_width = 13
+    assert.equal(proposeCalibration(defaults, input, 10).settings[side].width, 13)
+    for (const width of [undefined, null, 0, 5, 7.5, 23]) {
+      input.samples[1].min_width = width
+      assert.equal(proposeCalibration(defaults, input, 10), null)
+    }
   }
 })
 

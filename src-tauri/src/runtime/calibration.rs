@@ -1,4 +1,4 @@
-use crate::gesture::{Edge, Frame, Touch};
+use crate::gesture::{Edge, EdgeSettings, Frame, Touch};
 use serde::Serialize;
 
 const COUNT: usize = 3;
@@ -10,6 +10,14 @@ pub struct Sample {
     x: f32,
     y: f32,
     travel: f32,
+    min_width: u8,
+}
+
+#[derive(Clone, Copy)]
+struct Stroke {
+    start: Touch,
+    end: Touch,
+    max_inset: f32,
 }
 
 #[derive(Clone, Serialize)]
@@ -18,7 +26,7 @@ pub struct Calibration {
     pub samples: Vec<Sample>,
     pub message: Option<&'static str>,
     #[serde(skip)]
-    stroke: Option<(Touch, Touch)>,
+    stroke: Option<Stroke>,
     #[serde(skip)]
     waiting_for_lift: bool,
 }
@@ -49,13 +57,15 @@ impl Calibration {
         } else if frame.touches.is_empty() {
             self.waiting_for_lift = false;
             if self.message == Some(LIFT) { self.message = None; }
-            if let Some((start, end)) = self.stroke.take() {
+            if let Some(Stroke { start, end, max_inset }) = self.stroke.take() {
                 let travel = (end.y - start.y).abs();
                 if (travel * 1_000_000.0).round() < 100_000.0 {
                     self.message = Some("Too short. Glide a little farther.");
-                } else {
-                    self.samples.push(Sample { x: start.x, y: start.y, travel });
+                } else if let Some(min_width) = (6..=22).find(|&w| EdgeSettings::covers_motion(w, max_inset)) {
+                    self.samples.push(Sample { x: start.x, y: start.y, travel, min_width });
                     self.message = None;
+                } else {
+                    self.message = Some("Moved sideways. Glide closer to the edge.");
                 }
             }
         } else if !self.waiting_for_lift {
@@ -68,13 +78,13 @@ impl Calibration {
                 Edge::Left => (point.x > 0.22, point.x),
                 Edge::Right => (point.x < 0.78, 1.0 - point.x),
             };
-            if let Some((start, _)) = self.stroke {
+            if let Some(Stroke { start, max_inset, .. }) = self.stroke {
                 if point.id != start.id {
                     self.interrupt(INTERRUPTED);
-                } else if (point.x - start.x).abs() > 0.035 || inset > 0.245 {
+                } else if (point.x - start.x).abs() > 0.035 || !EdgeSettings::covers_motion(22, inset) {
                     self.interrupt("Moved sideways. Glide straight up or down.");
                 } else {
-                    self.stroke = Some((start, point));
+                    self.stroke = Some(Stroke { start, end: point, max_inset: max_inset.max(inset) });
                 }
             } else if typing {
                 self.interrupt("Typing pause. Lift, then try again.");
@@ -82,7 +92,7 @@ impl Calibration {
                 self.interrupt("Started outside the strip. Start closer to the edge or adjust manually.");
             } else {
                 self.message = None;
-                self.stroke = Some((point, point));
+                self.stroke = Some(Stroke { start: point, end: point, max_inset: inset });
             }
         }
     }

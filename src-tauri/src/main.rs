@@ -27,11 +27,18 @@ fn snapshot(state: State<'_, Shared>) -> Snapshot {
 }
 
 #[tauri::command]
-fn calibrate(side: Option<Edge>, state: State<'_, Shared>, file: State<'_, Config>) -> Result<Snapshot, String> {
-    // A concurrent mode switch may be persisting its startup mode outside the runtime lock.
-    let _write = file.lock.lock().unwrap();
+fn calibrate(
+    side: Option<Edge>, epoch: u64, deadline: u64, window: tauri::Window,
+    state: State<'_, Shared>, file: State<'_, Config>,
+) -> Result<Snapshot, String> {
+    let focused = window.is_focused().unwrap_or(false);
+    // Never queue a start behind a slow settings write. Check the webview's
+    // absolute deadline and epoch while holding the lock that commits the change.
+    let _write = file.lock.try_lock().map_err(|_| "Settings are busy. Try again.")?;
     let mut guard = state.lock().unwrap();
-    guard.calibrate(side)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "Could not read the system clock.")?.as_millis() as u64;
+    guard.request_calibration(side, epoch, deadline, now, focused)?;
     Ok(guard.view.clone())
 }
 
@@ -119,8 +126,8 @@ fn main() {
                     let mut guard = state.lock().unwrap();
                     if *focused {
                         guard.refresh_levels();
-                    } else if guard.view.calibration.is_some() {
-                        let _ = guard.calibrate(None);
+                    } else {
+                        guard.lost_focus();
                     }
                 }
             }

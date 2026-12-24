@@ -26,6 +26,10 @@ impl EdgeSettings {
     fn width_fraction(self) -> f32 {
         f32::from(self.width) / 100.0
     }
+
+    pub fn covers_motion(width: u8, inset: f32) -> bool {
+        inset <= f32::from(width) / 100.0 + 0.025
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,7 +179,7 @@ impl Gesture {
             *self = Self::Ignored(Cancel::ChangedContact);
             return None;
         }
-        if distance > tuning.width_fraction() + 0.025 || (!*active && dx > 0.035 && dx > dy.abs()) {
+        if !EdgeSettings::covers_motion(tuning.width, distance) || (!*active && dx > 0.035 && dx > dy.abs()) {
             *self = Self::Ignored(Cancel::Drift);
             return None;
         }

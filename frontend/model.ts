@@ -3,7 +3,7 @@ export type Edge = 'left' | 'right'
 export type Point = { id: number; x: number; y: number }
 export type Calibration = {
   side: Edge
-  samples: { x: number; y: number; travel: number }[]
+  samples: { x: number; y: number; travel: number; min_width: number }[]
   message: string | null
 }
 export type Tuning = {
@@ -24,6 +24,7 @@ export type Snapshot = {
   settings: Settings
   preview: Settings | null
   calibration: Calibration | null
+  calibration_epoch: number
   feedback: string | null
   live: boolean
   status: string
@@ -45,7 +46,7 @@ export const defaults: Settings = {
   startup: false, remember_live: false, indicator: true, hold: false, typing_ms: 0,
 }
 export const initial: Snapshot = {
-  settings: defaults, preview: null, calibration: null, feedback: null,
+  settings: defaults, preview: null, calibration: null, calibration_epoch: 0, feedback: null,
   live: false, status: 'Waiting for touch',
   volume: 50, brightness: 50, edge: null, touches: [], error: null,
   muted: false, hold_available: false, recovery: false, reading: false,
@@ -109,9 +110,12 @@ const units = [60000, 45000, 32000, 24000, 18000]
 
 export function calibrationWidth(session: Calibration) {
   const { side, samples } = session
-  if (samples.length !== 3 || samples.some(s => !s || !Number.isFinite(s.x) || s.x < 0 || s.x > 1)) return null
-  // Compare against the same inclusive f32 cutoffs as the native recognizer.
-  for (let width = 6; width <= 22; width++) {
+  if (samples.length !== 3 || samples.some(s => !s || !Number.isFinite(s.x) || s.x < 0 || s.x > 1 ||
+    !Number.isInteger(s.min_width) || s.min_width < 6 || s.min_width > 22)) return null
+  // Rust checks the deepest point against its drift allowance. Starts must
+  // also fit the strip itself, where there is no allowance.
+  const minimum = Math.max(...samples.map(s => s.min_width))
+  for (let width = minimum; width <= 22; width++) {
     const limit = Math.fround((side === 'left' ? width : 100 - width) / 100)
     if (samples.every(({ x }) => side === 'left' ? Math.fround(x) <= limit : Math.fround(x) >= limit)) return width
   }
