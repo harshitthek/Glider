@@ -15,6 +15,7 @@ const INPUT_TIMEOUT: Duration = Duration::from_millis(250);
 #[derive(Clone, Serialize)]
 pub struct Snapshot {
     pub settings: Settings,
+    pub preview: Option<Settings>,
     pub live: bool,
     pub status: &'static str,
     pub touches: Vec<Touch>,
@@ -31,7 +32,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
-            settings: Settings::default(), live: false, status: "Waiting for touch",
+            settings: Settings::default(), preview: None, live: false, status: "Waiting for touch",
             touches: vec![], edge: None, volume: Some(50), brightness: Some(50), error: None,
             muted: false, hold_available: false, recovery: false, reading: false,
         }
@@ -119,8 +120,23 @@ impl Runtime {
             now.duration_since(shown) < Duration::from_millis(1200)).then_some(value)
     }
 
+    // The tray, startup and output workers always consult the applied settings.
+    // Only the Preview recognizer can use the uncommitted edges.
+    pub fn preview_settings(&mut self, draft: Option<Settings>) -> Result<(), &'static str> {
+        if self.view.live { return Err("Switch to Preview before testing a draft."); }
+        if draft.is_some_and(|s| !s.valid()) { return Err("Gesture settings are out of range."); }
+        let old = self.view.preview.unwrap_or(self.view.settings);
+        let new = draft.unwrap_or(self.view.settings);
+        if (old.left, old.right) != (new.left, new.right) {
+            self.cancel(!matches!(self.gesture, Gesture::Idle));
+        }
+        self.view.preview = draft;
+        Ok(())
+    }
+
     pub fn configure(&mut self, settings: Settings, live: bool) {
         self.cancel(!matches!(self.gesture, Gesture::Idle));
+        self.view.preview = None;
         if live != self.view.live {
             self.view.volume = (!live).then_some(50);
             self.view.brightness = (!live).then_some(50);
@@ -172,7 +188,8 @@ impl Runtime {
             self.last_key.is_some_and(|t| timestamp.wrapping_sub(t) < u32::from(self.view.settings.typing_ms)) {
             self.gesture = Gesture::Ignored(Cancel::Typing);
         }
-        let change = self.gesture.advance(&frame, self.view.settings);
+        let settings = self.view.preview.unwrap_or(self.view.settings);
+        let change = self.gesture.advance(&frame, settings);
         self.view.touches = frame.touches;
         self.view.edge = self.gesture.edge();
         match self.gesture {

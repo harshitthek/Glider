@@ -62,13 +62,21 @@ h1 img { filter: drop-shadow(0 1px 0 #fff) }
 .instrument {
   display: grid; grid-template-columns: minmax(120px,1fr) minmax(0,3.8fr) minmax(120px,1fr);
   align-items: center; justify-content: center; flex: 1; gap: clamp(20px,3.8vw,49px);
-  padding: clamp(23px,5.4vh,66px) 0;
+  padding: clamp(14px,3.4vh,58px) 0;
 }
 .channel { display: grid; justify-items: center; align-content: center; gap: clamp(18px,3.7vh,36px) }
 .channel h2 {
   position: relative; text-align: center;
   font: 600 12px/1.2 "Bahnschrift",Arial,sans-serif; color: var(--sub);
   text-transform: uppercase; letter-spacing: 1.9px; text-shadow: 0 1px #fff;
+}
+.channel h2 button {
+  position: relative; font: inherit; text-transform: inherit; letter-spacing: inherit;
+  min-height: 25px; padding-inline: 5px; color: inherit;
+}
+.channel h2 button[aria-pressed=true] { color: #23241f }
+.channel h2 button[aria-pressed=true]::after {
+  content: ""; position: absolute; bottom: 0; width: 18px; height: 2px; background: #d64510;
 }
 .channel h2 span {
   position: absolute; left: 0; right: 0; top: 100%; font-size: 11px;
@@ -101,18 +109,17 @@ option { background: #f6f6f3; color: #20211d }
 }
 .pad {
   --corner: 24px;
-  width: 100%; aspect-ratio: 1.67; min-height: 245px; max-height: max(246px,calc(89vh - 261px));
+  width: 100%; aspect-ratio: 1.67; min-height: 235px; max-height: max(235px,calc(93vh - 286px));
   position: relative; overflow: hidden; border-radius: var(--corner); isolation: isolate;
   background: radial-gradient(ellipse at 40% -30%,#3b3c3a 0%,#242525 57%,#191a1a);
-  border: 2px solid #111211;
-  touch-action: none; color: #fcfcf8; box-shadow: inset 0 1px 1px #ffffff38;
+  touch-action: none; color: #fcfcf8; box-shadow: 0 0 0 1px #111211,inset 0 1px 1px #ffffff38;
 }
 .pad.demo { cursor: crosshair }
 .pad::after {
   content: ""; position:absolute; inset:0; pointer-events:none; border-radius:calc(var(--corner) - 2px);
   box-shadow: inset 0 1px 1px #ffffff35,inset 0 -1px 0 #ffffff12,inset 0 2px 7px #05050859;
 }
-.glass { position: absolute; inset: 0 var(--zone); overflow: hidden }
+.glass { position: absolute; inset: 0 var(--right) 0 var(--left); overflow: hidden }
 .glass::before { content: ""; position: absolute; inset: 0;
   background: radial-gradient(#eef4ef30 .65px,transparent 1px) center/13px 13px; opacity: .62 }
 .fiducials { position: absolute; inset: 8% 6%; display: grid; align-content: space-between;
@@ -129,12 +136,27 @@ option { background: #f6f6f3; color: #20211d }
 .wave g { transform-origin: center; transition: transform .24s ease-out }
 .tracking .wave { opacity: .38 }
 .rail {
-  position: absolute; inset-block: 0; width: var(--zone); display: flex;
+  position: absolute; inset-block: 0; display: flex;
   align-items: center; justify-content: space-between; flex-direction: column;
   color: #e5e4de; background: #10111259; padding-block: 3.8%;
 }
-.rail.left { left: 0; box-shadow: 1px 0 #ffffff1b,inset -1px 0 #131415 }
-.rail.right { right: 0; box-shadow: -1px 0 #ffffff1b,inset 1px 0 #131415 }
+.rail.left { left: 0; width: var(--left); box-shadow: 1px 0 #ffffff1b,inset -1px 0 #131415 }
+.rail.right { right: 0; width: var(--right); box-shadow: -1px 0 #ffffff1b,inset 1px 0 #131415 }
+.boundary {
+  position: absolute; top: 0; bottom: 0; width: 20px; transform: translateX(-50%);
+  cursor: ew-resize; touch-action: none; z-index: 1;
+}
+.demo .boundary { top: 36%; bottom: 36% }
+.boundary::before {
+  content: ""; position: absolute; top: 0; bottom: 0; width: 1px; background: #ffffff47;
+}
+.boundary::after {
+  content: ""; width: 4px; height: 32px; border-radius: 3px; background: #b8b8b0;
+  box-shadow: 0 0 0 3px #212220,0 0 0 4px #ffffff35; position: relative;
+}
+.boundary.selected::after { background: var(--signal); height: 43px }
+.boundary:hover::after,.boundary:focus-visible::after { background: #fff }
+.boundary:focus-visible { outline-offset: -2px; outline-color: #ff945e }
 .rail span { font: 18px/1 var(--mono); opacity: .85 }
 .rail.engaged { background: #ff571016 }
 .rail.off { opacity: .4 }
@@ -156,10 +178,26 @@ option { background: #f6f6f3; color: #20211d }
 .coords { position: absolute; bottom: 8%; right: 15%; left: 15%; text-align: center;
   font: 12px/1 var(--mono); white-space: pre; pointer-events: none; text-shadow: 0 1px 3px #000 }
 .tuning {
-  display: grid; grid-template-columns: 1.15fr 1fr auto auto; align-items: center;
-  gap: clamp(24px,5vw,74px); padding: 27px 0 24px;
+  display: grid; grid-template-columns: 1.15fr 1fr auto; align-items: center;
+  gap: 15px clamp(24px,5vw,74px); padding: 14px 0 12px;
   border-block: 1px solid var(--line); box-shadow: inset 0 1px #fff9,0 1px #fff9;
 }
+.edge-tools,.edge-picker { display: flex; align-items: center }
+.edge-tools { grid-column: 1/-1; gap: 18px }
+.edge-picker { background: #cbcbbf85; border-radius: 8px; padding: 3px; box-shadow: inset 0 1px 3px #28292052,0 1px 0 #fffa }
+.edge-tools button { font-size: 13px; line-height: 1; min-height: 28px; gap: 7px }
+.edge-picker button { min-width: 105px; border-radius: 5px; color: var(--sub) }
+.edge-picker b { font: 13px var(--mono) }
+.edge-picker i {
+  display: inline-block; width: 16px; height: 12px; border: 1px solid currentColor;
+  border-radius: 3px; box-shadow: inset 4px 0 currentColor;
+}
+.edge-picker .right i { box-shadow: inset -4px 0 currentColor }
+.edge-picker [aria-pressed=true] { background: #282925; color: #fff; box-shadow: 0 1px 2px #2224 }
+.edge-picker [aria-pressed=true] i { color: #ff773e }
+.link { color: var(--sub) }
+.link[aria-pressed=true] { color: #9b3308 }
+.swap { margin-left: auto }
 .fader,.direction { font-weight: 600; display: grid; gap: 10px; cursor: pointer; min-width: 0 }
 .caption { justify-content: space-between; gap: 7px }
 .caption b { font: 14px var(--mono); color: #4f504c }
@@ -235,7 +273,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-sele
 @media (max-width: 780px) {
   :root { --gutter: 20px }
   .instrument { gap: 17px; grid-template-columns: 114px 1fr 114px }
-  .tuning { gap: 21px }
+  .tuning { gap: 12px 21px }
   .channel output { font-size: 42px }
   .caption,.direction,.caption b,.swap { font-size: 13px }
   .key { padding: 0 11px }
@@ -247,9 +285,11 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-sele
 }
 @media (min-width: 621px) and (max-height: 609px) {
   header { min-height: 65px }
-  .instrument { padding: 18px 0 }
-  .tuning { padding: 17px 0 14px }
-  .pad { max-height: max(208px,calc(100vh - 270px)); min-height: 208px }
+  .instrument { padding: 12px 0 }
+  .tuning { padding: 9px 0 5px; row-gap: 8px }
+  .pad { max-height: max(193px,calc(100vh - 285px)); min-height: 193px }
+  .channel { gap: 13px }
+  .display { gap: 6px }
   .segments i { height: 2px }
   footer { min-height: 50px; padding: 7px 0 }
 }
@@ -265,12 +305,25 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-sele
   .channel { gap: 10px }
   .channel output { font-size: 34px }
   .channel h2 { font-size: 11px }
+  .channel h2 { display: flex; align-items: center }
   .channel h2 span { position: static; margin-left: 6px }
   .display { display: flex; gap: 8px }
   .display svg { width: 20px }
   .tuning { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 21px 25px; padding: 22px 0 17px }
+  .edge-tools { flex-wrap: wrap; gap: 8px 14px }
+  .edge-picker button { min-width: 91px }
+  .swap { margin-left: 0 }
   .direction { grid-template-columns: auto auto; align-items: center; white-space: normal; padding-bottom: 0 }
   footer { flex-wrap: wrap; gap: 6px }
+}
+@media (max-width: 425px) {
+  :root { --gutter: 12px }
+  header { gap: 7px }
+  h1 { font-size: 20px; gap: 4px }
+  .edge-picker { width: 100% }
+  .edge-picker button { flex: 1 }
+  .swap { margin-left: auto }
+  .tuning { grid-template-columns: 1fr; gap: 12px }
 }
 @media (prefers-reduced-motion: reduce) {
   *,*::before,*::after { transition: none !important }

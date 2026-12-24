@@ -26,6 +26,13 @@ fn snapshot(state: State<'_, Shared>) -> Snapshot {
     state.lock().unwrap().view.clone()
 }
 
+#[tauri::command]
+fn preview_settings(settings: Option<Settings>, state: State<'_, Shared>) -> Result<Snapshot, String> {
+    let mut guard = state.lock().unwrap();
+    guard.preview_settings(settings)?;
+    Ok(guard.view.clone())
+}
+
 fn startup(manager: &auto_launch::AutoLaunch, enable: bool) -> Result<(), String> {
     let result = if enable { manager.enable() } else { manager.disable() };
     result.map_err(|e| format!("Could not update sign-in startup: {e}"))
@@ -65,6 +72,9 @@ fn set_live(live: bool, state: State<'_, Shared>, file: State<'_, Config>) -> Re
     let settings = {
         let mut guard = state.lock().unwrap();
         if live && guard.view.recovery { return Err("Recover your settings before enabling Live.".into()); }
+        if live && guard.view.preview.is_some() {
+            return Err("Apply or discard your changes before switching to Live.".into());
+        }
         let settings = guard.view.settings;
         // A pause takes effect before any disk I/O, including on a read-only drive.
         if !live { guard.configure(settings, false); }
@@ -141,7 +151,7 @@ fn main() {
             runtime::start(state);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![snapshot, save_settings, set_live])
+        .invoke_handler(tauri::generate_handler![snapshot, preview_settings, save_settings, set_live])
         .run(tauri::generate_context!())
         .expect("Gliscor could not start");
 }

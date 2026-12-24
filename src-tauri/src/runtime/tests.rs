@@ -99,9 +99,15 @@ fn irregular_reports_match_on_both_edges_for_every_tuning() {
     for width in 6..=22 {
         for (sensitivity, points) in [(1, 12), (2, 16), (3, 22), (4, 30), (5, 40)] {
             for reverse in [false, true] {
-                let settings = Settings { width, sensitivity, reverse, ..Settings::default() };
+                let mut settings = Settings::default();
+                for side in [&mut settings.left, &mut settings.right] {
+                    side.width = width;
+                    side.sensitivity = sensitivity;
+                    side.reverse = reverse;
+                }
                 let cut = f32::from(width) / 100.0;
-                for (x, action, direction) in [(cut, Action::Volume, 1), (1.0 - cut, Action::Brightness, -1)] {
+                let right = f32::from(100 - width) / 100.0;
+                for (x, action, direction) in [(cut, Action::Volume, 1), (right, Action::Brightness, -1)] {
                     let mut preview = Runtime::default();
                     preview.configure(settings, false);
                     let mut live = Runtime::default();
@@ -123,6 +129,74 @@ fn irregular_reports_match_on_both_edges_for_every_tuning() {
             }
         }
     }
+}
+
+#[test]
+fn preview_draft_isolated_from_saved_settings_and_live_output() {
+    let now = Instant::now();
+    let mut state = Runtime::default();
+    let saved = state.view.settings;
+    let mut draft = saved;
+    draft.left.width = 6;
+    draft.left.sensitivity = 1;
+    draft.left.reverse = true;
+    draft.right.width = 22;
+    draft.right.sensitivity = 5;
+    state.preview_settings(Some(draft)).unwrap();
+    assert_eq!(state.view.settings, saved);
+    for (x, edge) in [(0.06, Some(Edge::Left)), (0.0601, None),
+                      (0.7799, None), (0.78, Some(Edge::Right))] {
+        assert!(!state.receive(Ok(touch(x, 0.6)), now));
+        assert_eq!(state.view.edge, edge);
+        assert!(!state.receive(Ok(touch(x, 0.24)), now));
+        state.receive(Ok(Frame::default()), now);
+    }
+    assert_eq!(state.view.volume, Some(38));
+    assert_eq!(state.view.brightness, Some(90));
+    assert!(state.delivery.next(now).is_none());
+    assert!(state.indicator(now).is_none());
+
+    state.preview_settings(None).unwrap();
+    state.configure(saved, true);
+    assert!(state.preview_settings(Some(draft)).is_err());
+    state.receive(Ok(touch(0.1, 0.6)), now);
+    assert!(state.receive(Ok(touch(0.1, 0.24)), now));
+    let mut level = 50;
+    deliver(&mut state, now, Action::Volume, &mut level);
+    assert_eq!(level, 72);
+}
+
+#[test]
+fn mapping_edits_cancel_until_lift_and_invalid_drafts_leave_the_last_preview_intact() {
+    let now = Instant::now();
+    let mut state = Runtime::default();
+    let mut draft = state.view.settings;
+    draft.left.action = Action::Brightness;
+    state.receive(Ok(touch(0.03, 0.8)), now);
+    state.preview_settings(Some(draft)).unwrap();
+    assert_eq!(state.view.edge, None);
+    state.receive(Ok(touch(0.03, 0.5)), now);
+    state.receive(Ok(touch(0.03, 0.2)), now);
+    assert_eq!(state.view.volume, Some(50));
+    assert_eq!(state.view.brightness, Some(50));
+    let mut invalid = draft;
+    invalid.right.sensitivity = 0;
+    assert!(state.preview_settings(Some(invalid)).is_err());
+    assert_eq!(state.view.preview, Some(draft));
+    state.receive(Ok(Frame::default()), now);
+    state.receive(Ok(touch(0.03, 0.8)), now);
+    state.receive(Ok(touch(0.03, 0.3)), now);
+    assert_eq!(state.view.brightness, Some(80));
+    state.preview_settings(None).unwrap();
+    state.receive(Ok(touch(0.03, 0.5)), now);
+    assert_eq!(state.view.edge, None);
+    state.receive(Ok(Frame::default()), now);
+    state.receive(Ok(touch(0.03, 0.8)), now);
+    state.receive(Ok(touch(0.03, 0.3)), now);
+    assert_eq!(state.view.volume, Some(80));
+    state.configure(draft, false);
+    assert_eq!(state.view.settings, draft);
+    assert!(state.view.preview.is_none());
 }
 
 #[test]
@@ -199,7 +273,9 @@ fn center_starts_and_disabled_edges_never_enqueue() {
     let now = Instant::now();
     for (x, reason) in [(0.5, Cancel::Outside), (0.02, Cancel::Disabled)] {
         let mut state = Runtime::default();
-        state.configure(Settings { left: Action::Off, ..Settings::default() }, true);
+        let mut settings = Settings::default();
+        settings.left.action = Action::Off;
+        state.configure(settings, true);
         state.receive(Ok(touch(x, 0.75)), now);
         assert!(matches!(state.gesture, Gesture::Ignored(r) if r == reason));
         assert!(!state.receive(Ok(touch(0.98, 0.25)), now));

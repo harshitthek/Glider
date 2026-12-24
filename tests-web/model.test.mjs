@@ -1,13 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { defaults, demoEdge, demoSwipe, swap, sameSettings } from '../frontend/model.ts'
+import { defaults, demoEdge, demoSwipe, swap, sameSettings, toggleLink, tune } from '../frontend/model.ts'
 
 const swipes = JSON.parse(readFileSync(new URL('./swipes.json', import.meta.url), 'utf8'))
 for (const { name, level, path, expected } of swipes) {
   test(name, () => {
     for (const count of [1, 2, 3, 10, 50]) {
-      const move = demoSwipe(level, defaults)
+      const move = demoSwipe(level, defaults.left)
       let actual = level
       for (let j = 1; j < path.length; j++) {
         for (let i = 1; i <= count; i++) {
@@ -24,18 +24,19 @@ test('zones include the boundary and exclude the center', () => {
   for (const [pos, side] of [[0,'left'], [.12,'left'], [.13,null], [.87,null], [.88,'right'], [1,'right']]) {
     assert.equal(demoEdge(pos, defaults), side)
   }
-  assert.equal(demoEdge(0, { ...defaults, left: 'off' }), null)
-  assert.equal(demoEdge(.16, { ...defaults, width: 18 }), 'left')
+  assert.equal(demoEdge(0, { ...defaults, left: { ...defaults.left, action: 'off' } }), null)
+  assert.equal(demoEdge(.16, tune(defaults, 'left', { width: 18 })), 'left')
+  for (const x of [-1, 1.01, NaN, Infinity]) assert.equal(demoEdge(x, defaults), null)
 })
 
-test('every shared width includes both boundaries and excludes adjacent center starts', () => {
-  for (let width = 6; width <= 22; width++) {
-    const settings = { ...defaults, width }
-    const cut = width / 100
-    for (const [side, x, outside] of [['left', cut, cut + .0001], ['right', 1 - cut, 1 - cut - .0001]]) {
+test('all independent widths include their cutoffs and exclude adjacent center starts', () => {
+  for (let left = 6; left <= 22; left++) for (let right = 6; right <= 22; right++) {
+    const settings = tune(tune(defaults, 'left', { width: left }), 'right', { width: right })
+    const lo = left / 100, hi = (100 - right) / 100
+    for (const [side, x, outside] of [['left', lo, lo + .0001], ['right', hi, hi - .0001]]) {
       assert.equal(demoEdge(x, settings), side)
       assert.equal(demoEdge(outside, settings), null)
-      assert.equal(demoEdge(x, { ...settings, [side]: 'off' }), null)
+      assert.equal(demoEdge(x, { ...settings, [side]: { ...settings[side], action: 'off' } }), null)
     }
   }
 })
@@ -44,7 +45,7 @@ test('uneven travel and repeated samples preserve the expected change at all fiv
   for (const [index, points] of [12, 16, 22, 30, 40].entries()) {
     for (const reverse of [false, true]) {
       for (const sign of [-1, 1]) {
-        const move = demoSwipe(50, { ...defaults, sensitivity: index + 1, reverse })
+        const move = demoSwipe(50, { ...defaults.left, sensitivity: index + 1, reverse })
         for (const travel of [.003, .04, .12, .12, .257]) move(sign * travel)
         const target = 50 + sign * points * (reverse ? -1 : 1)
         assert.equal(move(sign * .36), target)
@@ -56,14 +57,47 @@ test('uneven travel and repeated samples preserve the expected change at all fiv
 })
 
 test('swapping twice restores the mapping without changing tuning', () => {
-  assert.equal(swap(defaults).left, 'brightness')
-  assert.deepEqual(swap(swap(defaults)), defaults)
+  const s = tune(defaults, 'left', { width: 22, sensitivity: 1, reverse: true })
+  assert.deepEqual(s.right, defaults.right)
+  assert.deepEqual(swap(s).left, { ...s.left, action: 'brightness' })
+  assert.deepEqual(swap(s).right, { ...s.right, action: 'volume' })
+  assert.deepEqual(swap(swap(s)), s)
+  assert.equal(demoSwipe(50, s.left)(.36), 38)
+  assert.equal(demoSwipe(50, s.right)(.36), 72)
+})
+
+test('linking from either side copies tuning only and unlinking freezes the other side', () => {
+  const s = tune(defaults, 'right', { width: 6, sensitivity: 5, reverse: true })
+  for (const source of ['left', 'right']) {
+    const linked = toggleLink(s, source)
+    assert.equal(linked.linked, true)
+    for (const side of ['left', 'right']) {
+      assert.deepEqual(linked[side], { ...s[source], action: s[side].action })
+    }
+    const changed = tune(linked, source, { width: 17 })
+    assert.equal(changed.left.width, 17)
+    assert.equal(changed.right.width, 17)
+    assert.equal(tune(toggleLink(changed, source), 'left', { width: 21 }).right.width, 17)
+  }
+})
+
+test('disabled and duplicate actions survive linking and swapping', () => {
+  for (const action of ['off', 'brightness']) {
+    const s = { ...defaults, left: { ...defaults.left, action } }
+    assert.equal(toggleLink(s, 'right').left.action, action)
+    assert.deepEqual(swap(swap(s)), s)
+  }
 })
 
 test('reverting any edited control clears unsaved changes', () => {
   assert.equal(sameSettings(defaults, swap(swap(defaults))), true)
-  for (const field of [{ left: 'off' }, { right: 'off' }, { width: 6 }, { width: 22 },
-    { sensitivity: 1 }, { sensitivity: 5 }, { reverse: true }, { indicator: false },
+  for (const side of ['left', 'right']) {
+    for (const edit of [{ action: 'off' }, { width: 6 }, { width: 22 }, { sensitivity: 1 },
+      { sensitivity: 5 }, { reverse: true }]) {
+      assert.equal(sameSettings(defaults, { ...defaults, [side]: { ...defaults[side], ...edit } }), false)
+    }
+  }
+  for (const field of [{ linked: true }, { indicator: false },
     { hold: true }, { typing_ms: 350 }, { startup: true }, { remember_live: true }]) {
     assert.equal(sameSettings(defaults, { ...defaults, ...field }), false)
   }
@@ -78,7 +112,7 @@ test('a fresh install starts with Windows integrations off except level feedback
 })
 
 test('preview travel respects direction, speed, dead zone and limits', () => {
-  const demoLevel = (level, travel, settings) => demoSwipe(level, settings)(travel)
+  const demoLevel = (level, travel, settings) => demoSwipe(level, { ...defaults.left, ...settings })(travel)
   assert.equal(demoLevel(50, 0, defaults), 50)
   assert.equal(demoLevel(50, .03, defaults), 50)
   assert.equal(demoLevel(50, .1, defaults), 56)
