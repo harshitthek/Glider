@@ -28,6 +28,33 @@ test('zones include the boundary and exclude the center', () => {
   assert.equal(demoEdge(.16, { ...defaults, width: 18 }), 'left')
 })
 
+test('every shared width includes both boundaries and excludes adjacent center starts', () => {
+  for (let width = 6; width <= 22; width++) {
+    const settings = { ...defaults, width }
+    const cut = width / 100
+    for (const [side, x, outside] of [['left', cut, cut + .0001], ['right', 1 - cut, 1 - cut - .0001]]) {
+      assert.equal(demoEdge(x, settings), side)
+      assert.equal(demoEdge(outside, settings), null)
+      assert.equal(demoEdge(x, { ...settings, [side]: 'off' }), null)
+    }
+  }
+})
+
+test('uneven travel and repeated samples preserve the expected change at all five speeds', () => {
+  for (const [index, points] of [12, 16, 22, 30, 40].entries()) {
+    for (const reverse of [false, true]) {
+      for (const sign of [-1, 1]) {
+        const move = demoSwipe(50, { ...defaults, sensitivity: index + 1, reverse })
+        for (const travel of [.003, .04, .12, .12, .257]) move(sign * travel)
+        const target = 50 + sign * points * (reverse ? -1 : 1)
+        assert.equal(move(sign * .36), target)
+        assert.equal(move(sign * .36), target)
+        assert.equal(move(0), 50)
+      }
+    }
+  }
+})
+
 test('swapping twice restores the mapping without changing tuning', () => {
   assert.equal(swap(defaults).left, 'brightness')
   assert.deepEqual(swap(swap(defaults)), defaults)

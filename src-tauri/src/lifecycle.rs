@@ -26,9 +26,12 @@ pub struct Signals {
 impl Signals {
     pub fn notify(&self, event: Event) {
         self.cutoff.fetch_max(unsafe { GetTickCount64() }, Ordering::Release);
-        let _ = self.epoch.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        // AtomicU64::update requires Rust 1.95. Recompute from the winning
+        // value on contention so simultaneous events keep each other's flags.
+        let mut old = self.epoch.load(Ordering::Acquire);
+        loop {
             let next = old.wrapping_add(8);
-            Some(match event {
+            let new = match event {
                 Event::Suspend => next | 1,
                 Event::Resume => next & !1,
                 Event::Lock => next | 2,
@@ -36,8 +39,12 @@ impl Signals {
                 Event::Disconnect => next | 4,
                 Event::Connect => next & !4,
                 Event::Display | Event::Audio | Event::Device => next,
-            })
-        });
+            };
+            match self.epoch.compare_exchange_weak(old, new, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(observed) => old = observed,
+            }
+        }
     }
 
     pub fn epoch(&self) -> u64 {
@@ -69,4 +76,36 @@ fn queued_input_must_postdate_the_last_event_even_across_tick_wrap() {
     assert!(Signals::after(101, 100, 150));
     assert!(!Signals::after(u32::MAX, wrap + 1, wrap + 5));
     assert!(Signals::after(1, wrap - 1, wrap + 5));
+}
+
+#[test]
+fn concurrent_notifications_preserve_all_pauses_and_count_each_event() {
+    let signals = Signals::default();
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for event in [Event::Suspend, Event::Lock, Event::Disconnect, Event::Audio] {
+            let (signals, start) = (&signals, &start);
+            scope.spawn(move || {
+                start.wait();
+                for _ in 0..100 { signals.notify(event); }
+            });
+        }
+    });
+    assert_eq!(signals.epoch(), 400 * 8 + 7);
+    for (event, flags) in [(Event::Unlock, 5), (Event::Resume, 4), (Event::Connect, 0)] {
+        signals.notify(event);
+        assert_eq!(signals.epoch() & 7, flags);
+        assert_eq!(Signals::paused(signals.epoch()), flags != 0);
+    }
+}
+
+#[test]
+fn wrapping_the_epoch_keeps_an_independent_session_lock() {
+    let signals = Signals::default();
+    // Last generation with Suspend and Lock set, Disconnect clear.
+    signals.epoch.store(u64::MAX - 4, Ordering::Relaxed);
+    signals.notify(Event::Resume);
+    assert_eq!(signals.epoch(), 2);
+    signals.notify(Event::Unlock);
+    assert_eq!(signals.epoch(), 8);
 }
