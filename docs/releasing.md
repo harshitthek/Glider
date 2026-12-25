@@ -1,0 +1,26 @@
+# Release checklist
+
+## Before a build
+
+1. Choose the target commit on `main` and review its diff against the previous release. Check outstanding reviews and the [hardware checklist](testing.md#physical-windows-checklist).
+2. Align the package name and version in the npm and Cargo manifests, their lockfiles and `src-tauri/tauri.conf.json`. Run `python -B .github/check_versions.py`.
+3. Move shipped changes out of **Unreleased** in the [changelog](../CHANGELOG.md). Review the README, download names, supported hardware, settings format and rollback instructions.
+4. Confirm the [Windows build](../.github/workflows/windows.yml) and the applicable [dependency audits](../.github/workflows/dependencies.yml) passed for the intended code. Review the license and third-party notices.
+
+## Verify the package
+
+Download **Gliscor-Windows-x64** from the exact push or manual workflow run. A pull request validates the build without producing a release ZIP. Keep the run URL, full commit and package version together.
+
+The extracted folder should contain `Gliscor.exe`, `SHA256.txt`, `README.md`, `LICENSE` and `THIRD-PARTY-NOTICES.txt`. Compare the executable with its checksum using [the installation steps](installation.md#verify-the-download). Check the executable version from that folder.
+
+```powershell
+(Get-Item -LiteralPath .\Gliscor.exe).VersionInfo.ProductVersion
+```
+
+Use a clean Windows profile to verify first launch in Preview, then a backed-up older configuration for upgrade and rollback. Record any untested hardware. Hold the release for unintended system actions, a trapped pointer or lost settings.
+
+## Publish deliberately
+
+Prepare release notes with the tag, exact commit, build link, changes, upgrade path, known issues and signing status. Give the archive a versioned filename. Calculate the SHA-256 of the final ZIP separately from the executable hash in the archive. Get maintainer approval for the exact tag, files and notes before publishing.
+
+After publication, verify the download from the release page and check its hash. Update the stable download link and version references. Do not use a temporary Actions artifact URL as a permanent release link.

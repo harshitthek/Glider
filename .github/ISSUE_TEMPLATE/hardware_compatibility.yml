@@ -1,0 +1,51 @@
+name: Hardware compatibility
+description: Share working or unsupported hardware, even if only one control was tested.
+title: "[Hardware] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share the model name only. Omit serial numbers, raw HID dumps and private device paths.
+        Live checks are optional. If you change a level, restore it afterward.
+  - type: input
+    id: hardware
+    attributes:
+      label: Laptop and touchpad model
+      placeholder: Manufacturer, model and touchpad vendor if known
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Windows build and Gliscor version
+      description: A release tag, commit or Actions run link helps identify the build.
+    validations:
+      required: true
+  - type: dropdown
+    id: preview
+    attributes:
+      label: Does the dot follow your finger in Preview?
+      options:
+        - Both edges work
+        - Only one edge works
+        - Intermittent or incorrect positions
+        - No contact appears
+        - Untested
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Which controls worked?
+      description: Note any external mouse, display or audio output. Leave untested items marked.
+      value: |
+        Volume — untested
+        Built-in brightness — untested
+        Pointer hold — untested
+        Two-finger scrolling — untested
+        Resume after sleep — untested
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional observations
+      description: Include any status text or steps that changed the result.

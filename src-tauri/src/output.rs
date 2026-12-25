@@ -1,4 +1,4 @@
-//! Panel WMI calls adapted from Margin's brightness.rs. See THIRD-PARTY-NOTICES.txt.
+//! Windows audio and built-in display brightness controls.
 mod audio;
 pub mod commands;
 mod monitor;

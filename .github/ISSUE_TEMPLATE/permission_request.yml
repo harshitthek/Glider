@@ -1,0 +1,16 @@
+name: Commercial permission request
+description: Ask how to obtain written permission to monetize Gliscor.
+title: "[Permission] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Do not include private contact details, contracts, prices or confidential plans.
+        Opening an issue does not grant permission. See the [license](https://github.com/harshitthek/Gliscor/blob/main/LICENSE).
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed use
+      description: Give a short public description of the intended use. If the details are confidential, ask the maintainer for a private contact channel.
+    validations:
+      required: true

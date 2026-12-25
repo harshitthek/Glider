@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/harshitthek/Gliscor/security/advisories/new
+    about: Keep sensitive details out of public issues.
+  - name: Installation and troubleshooting
+    url: https://github.com/harshitthek/Gliscor/tree/main/docs
+    about: Check downloads, settings, calibration and hardware requirements.
