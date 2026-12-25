@@ -792,6 +792,52 @@ class DesktopUI(unittest.TestCase):
         self.page.wait_for_function("state.preview?.right.width === 22")
         self.assertEqual(self.page.evaluate("writes"), [])
 
+    def test_settings_keyboard_navigation_and_escape_in_forced_colors(self):
+        self.page.emulate_media(forced_colors="active", reduced_motion="reduce")
+        self.open_desktop()
+        expect(self.page.locator(".wave")).to_have_css("transition-duration", "0s")
+        opener = self.button("Windows settings")
+        opener.press("Enter")
+        dialog = self.page.get_by_role("dialog", name="Windows settings")
+        expect(dialog).to_be_visible()
+        expect(self.button("Close settings")).to_be_focused()
+        self.page.keyboard.press("Tab")
+        indicator = dialog.get_by_role("switch", name="Show level on screen")
+        expect(indicator).to_be_focused()
+        expect(indicator).to_have_css("appearance", "auto")
+        self.page.keyboard.press("Space")
+        expect(indicator).not_to_be_checked()
+        expect(dialog.get_by_role("switch", name="Hold pointer during swipes")).to_be_disabled()
+        self.page.keyboard.press("Tab")
+        pause = dialog.get_by_role("slider", name="Pause after typing")
+        expect(pause).to_be_focused()
+        for key, value in [("ArrowRight", "50 milliseconds"), ("End", "1500 milliseconds"),
+                           ("Home", "Off")]:
+            self.page.keyboard.press(key)
+            expect(pause).to_have_attribute("aria-valuetext", value)
+        self.page.keyboard.press("Escape")
+        expect(dialog).not_to_be_visible()
+        expect(opener).to_be_focused()
+        opener.press("Enter")
+        expect(indicator).to_be_checked()
+        expect(dialog.get_by_role("button", name="Apply changes")).to_be_disabled()
+        self.assertEqual(self.page.evaluate("writes"), [])
+
+    def test_live_announces_readiness_without_speaking_every_level(self):
+        self.open_desktop()
+        status = self.page.locator(".channel.left .level-status")
+        expect(status).to_have_attribute("aria-live", "polite")
+        expect(self.levels.first).to_have_attribute("aria-live", "off")
+        for level, reading, message in [
+            (None, True, "Checking brightness."), (None, False, "Brightness reading unavailable."),
+            (0, False, "Brightness reading ready."), (73, True, "Brightness reading ready."),
+        ]:
+            self.page.evaluate("sample => Object.assign(state, sample)",
+                               {"brightness": level, "reading": reading})
+            expect(self.levels.first).to_have_text(f"{level}%" if level is not None else "…" if reading else "—")
+            expect(status).to_have_text(message)
+        self.assertEqual(self.page.evaluate("writes"), [])
+
     def test_levels_and_contacts_recover_without_sending_commands(self):
         self.open_desktop()
         self.page.evaluate("Object.assign(state, {reading:true, brightness:null, muted:true})")
