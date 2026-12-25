@@ -1,3 +1,4 @@
+mod calibration;
 mod delivery;
 mod levels;
 
@@ -16,6 +17,9 @@ const INPUT_TIMEOUT: Duration = Duration::from_millis(250);
 pub struct Snapshot {
     pub settings: Settings,
     pub preview: Option<Settings>,
+    pub calibration: Option<calibration::Calibration>,
+    pub calibration_epoch: u64,
+    pub feedback: Option<&'static str>,
     pub live: bool,
     pub status: &'static str,
     pub touches: Vec<Touch>,
@@ -32,7 +36,8 @@ pub struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
-            settings: Settings::default(), preview: None, live: false, status: "Waiting for touch",
+            settings: Settings::default(), preview: None, calibration: None, calibration_epoch: 0, feedback: None,
+            live: false, status: "Waiting for touch",
             touches: vec![], edge: None, volume: Some(50), brightness: Some(50), error: None,
             muted: false, hold_available: false, recovery: false, reading: false,
         }
@@ -66,6 +71,10 @@ pub type Shared = Arc<Mutex<Runtime>>;
 
 impl Runtime {
     fn cancel(&mut self, until_lift: bool) {
+        if let Some(session) = &mut self.view.calibration {
+            session.interrupt("Touch interrupted. Lift and try again.");
+        }
+        self.view.feedback = None;
         self.delivery.reset();
         self.gesture = if until_lift { Gesture::Ignored(Cancel::Reset) } else { Gesture::Idle };
         self.view.touches.clear();
@@ -124,10 +133,39 @@ impl Runtime {
             now.duration_since(shown) < Duration::from_millis(1200)).then_some(value)
     }
 
+    pub fn request_calibration(
+        &mut self, side: Option<Edge>, epoch: u64, deadline: u64, now: u64, focused: bool,
+    ) -> Result<(), &'static str> {
+        if epoch != self.view.calibration_epoch || now >= deadline {
+            return Err("Calibration request expired. Try again.");
+        }
+        if side.is_some() && !focused { return Err("Focus Gliscor before calibrating."); }
+        self.calibrate(side)
+    }
+
+    pub fn lost_focus(&mut self) {
+        // Invalidate requests that have not reached the runtime yet, even if
+        // focus returns before the next UI poll.
+        self.view.calibration_epoch += 1;
+        if self.view.calibration.take().is_some() {
+            self.cancel(!matches!(self.gesture, Gesture::Idle));
+        }
+    }
+
+    fn calibrate(&mut self, side: Option<Edge>) -> Result<(), &'static str> {
+        if self.view.live { return Err("Calibration is only available in Preview."); }
+        self.view.calibration_epoch += 1;
+        let until_lift = !self.view.touches.is_empty() || !matches!(self.gesture, Gesture::Idle);
+        self.cancel(until_lift);
+        self.view.calibration = side.map(|side| calibration::Calibration::new(side, until_lift));
+        Ok(())
+    }
+
     // The tray, startup and output workers always consult the applied settings.
     // Only the Preview recognizer can use the uncommitted edges.
     pub fn preview_settings(&mut self, draft: Option<Settings>) -> Result<(), &'static str> {
         if self.view.live { return Err("Switch to Preview before testing a draft."); }
+        if self.view.calibration.is_some() { return Err("Finish calibration before editing."); }
         if draft.is_some_and(|s| !s.valid()) { return Err("Gesture settings are out of range."); }
         let old = self.gesture_settings();
         let new = draft.unwrap_or(self.view.settings);
@@ -142,6 +180,8 @@ impl Runtime {
     pub fn configure(&mut self, settings: Settings, live: bool) {
         self.cancel(!matches!(self.gesture, Gesture::Idle));
         self.view.preview = None;
+        self.view.calibration_epoch += 1;
+        self.view.calibration = None;
         if live != self.view.live {
             self.view.volume = (!live).then_some(50);
             self.view.brightness = (!live).then_some(50);
@@ -158,6 +198,18 @@ impl Runtime {
         self.receive_in_epoch(input, self.signals.epoch(), 0, now)
     }
 
+    pub fn receive_touchpad(
+        &mut self, source: usize, frame: Option<Frame>, epoch: u64, timestamp: u32, now: Instant,
+    ) -> bool {
+        if epoch != self.signals.epoch() || Signals::paused(epoch) { return false; }
+        if self.view.calibration.as_mut().is_some_and(|session| session.bind_source(source)) {
+            // An already displayed proposal belongs to the previous pad.
+            self.view.calibration_epoch += 1;
+            self.cancel(true);
+        }
+        self.receive_report(frame, epoch, timestamp, now)
+    }
+
     // A hybrid pad can split one frame over several reports. Cancel as soon
     // as the second contact is known, but publish only complete contact sets.
     pub fn receive_report(&mut self, frame: Option<Frame>, epoch: u64, timestamp: u32, now: Instant) -> bool {
@@ -167,6 +219,11 @@ impl Runtime {
         self.poll(now);
         if self.epoch != epoch || Signals::paused(self.epoch) { return false; }
         self.gesture = Gesture::Ignored(Cancel::MultipleContacts);
+        if let Some(session) = &mut self.view.calibration {
+            session.interrupt("Second finger detected. Use one finger.");
+        } else if !self.view.live {
+            self.view.feedback = Some(Cancel::MultipleContacts.message());
+        }
         self.delivery.end(true);
         self.view.edge = None;
         self.indicator = None;
@@ -191,10 +248,26 @@ impl Runtime {
         // Both times come from MSG.time. Delivery deadlines use processing time.
         let settings = self.gesture_settings();
         let typing = self.last_key.is_some_and(|t| timestamp.wrapping_sub(t) < u32::from(settings.typing_ms));
+        if let Some(session) = &mut self.view.calibration {
+            session.receive(&frame, typing);
+            self.gesture = if frame.touches.is_empty() && !frame.blocked {
+                Gesture::Idle
+            } else {
+                Gesture::Ignored(Cancel::Reset)
+            };
+            self.view.touches = frame.touches;
+            return false;
+        }
         if matches!(self.gesture, Gesture::Idle) && !frame.touches.is_empty() && typing {
             self.gesture = Gesture::Ignored(Cancel::Typing);
         }
         let change = self.gesture.advance(&frame, settings);
+        if !self.view.live {
+            match self.gesture {
+                Gesture::Ignored(reason) => self.view.feedback = Some(reason.message()),
+                Gesture::Tracking { .. } | Gesture::Idle => self.view.feedback = None,
+            }
+        }
         self.view.touches = frame.touches;
         self.view.edge = self.gesture.edge();
         match self.gesture {

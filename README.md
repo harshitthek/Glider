@@ -23,6 +23,18 @@ Choose Volume, Brightness or Disabled for each edge. Select **Left** or **Right*
 
 Gliscor keeps settings in `%APPDATA%\dev.harshitthek.glider\settings.json`. Existing v0.1 and v0.2 settings open with tuning linked. Loading leaves the file untouched. The next save writes version 3, which older builds cannot read. Keep a copy of the old file if you plan to switch back. An unreadable or newer file starts Gliscor in Preview with an option to back up the file before replacing it.
 
+### Calibrate an edge
+
+In the Windows app, switch to **Preview**, select an edge with an action and choose **Calibrate**. Swipe up or down with one finger in the orange strip, then lift. Repeat until you see three numbered starting points. If a swipe is too short or a second finger touches the pad, the guide explains how to retry.
+
+Enter the change you want per swipe, from 1 to 50 points. Gliscor fits the strip to your three starting positions and picks the closest of five speeds for the median distance. For example, a swipe across 40% of the pad height changes the level by 12 points at the slowest speed, even if you request 10.
+
+Choose **Try in Preview** to check both directions. Try scrolling with two fingers and starting in the center. You can calibrate the other edge or skip it. **Apply changes** saves the draft. The reset arrow next to **Calibrate** restores the selected edge’s default tuning and keeps its action. Changing one side through calibration or reset unlinks the edges.
+
+The guide keeps samples in memory. Trying the suggestion, canceling or switching windows clears them. Canceling keeps any edits you made before starting the guide.
+
+## Touchpad and level feedback
+
 The touchpad reader runs in the background while the app is open. It processes contact positions in memory. A swipe starting in the middle stays a pointer gesture. A click, a rejected touch, or an additional finger cancels the gesture until all fingers lift. If the session locks, the computer sleeps, a device changes or touch reports stop for 250 ms, lift all fingers before trying again. A device call Windows has already accepted may still finish.
 
 Preview meters start at 50%. Live reads the assigned levels on entry, when you return to the window and after a device or session change. The meters show an ellipsis during the first check and a dash if Windows supplies no reading. After a swipe finishes or is cancelled, Gliscor retries any check it deferred during the swipe.

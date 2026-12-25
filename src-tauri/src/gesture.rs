@@ -26,6 +26,10 @@ impl EdgeSettings {
     fn width_fraction(self) -> f32 {
         f32::from(self.width) / 100.0
     }
+
+    pub fn covers_motion(width: u8, inset: f32) -> bool {
+        inset <= f32::from(width) / 100.0 + 0.025
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +72,7 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Edge {
     Left,
@@ -101,6 +105,20 @@ pub enum Cancel {
     Reset,
 }
 
+impl Cancel {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Blocked => "Click or uncertain touch",
+            Self::MultipleContacts => "Second finger detected",
+            Self::Drift => "Moved sideways",
+            Self::Outside => "Started outside the strip",
+            Self::Disabled => "Edge disabled",
+            Self::Typing => "Typing pause",
+            Self::InvalidPosition | Self::ChangedContact | Self::Reset => "Lift to resume",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub enum Gesture {
     #[default]
@@ -124,7 +142,7 @@ impl Gesture {
 
     pub fn advance(&mut self, frame: &Frame, settings: Settings) -> Option<(Action, i32)> {
         if frame.blocked || frame.touches.len() > 1 {
-            *self = Self::Ignored(if frame.blocked { Cancel::Blocked } else { Cancel::MultipleContacts });
+            *self = Self::Ignored(if frame.touches.len() > 1 { Cancel::MultipleContacts } else { Cancel::Blocked });
             return None;
         }
         let Some(&touch) = frame.touches.first() else {
@@ -161,7 +179,7 @@ impl Gesture {
             *self = Self::Ignored(Cancel::ChangedContact);
             return None;
         }
-        if distance > tuning.width_fraction() + 0.025 || (!*active && dx > 0.035 && dx > dy.abs()) {
+        if !EdgeSettings::covers_motion(tuning.width, distance) || (!*active && dx > 0.035 && dx > dy.abs()) {
             *self = Self::Ignored(Cancel::Drift);
             return None;
         }

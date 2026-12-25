@@ -1,12 +1,12 @@
-import { ArrowLeftRight, ChevronDown, CircleSlash, Link2, Sun, Volume2, VolumeX } from 'lucide-react'
-import { swap, toggleLink, tune, type Settings, type Edge, type Action, type Snapshot } from './model'
+import { ArrowLeftRight, ChevronDown, CircleSlash, Link2, RotateCcw, Sun, Volume2, VolumeX } from 'lucide-react'
+import { resetEdge, swap, toggleLink, tune, type Settings, type Edge, type Action, type Snapshot } from './model'
 
 const actions = {
   volume: { label: 'Volume', icon: Volume2 },
   brightness: { label: 'Brightness', icon: Sun },
   off: { label: 'Disabled', icon: CircleSlash },
 }
-const speeds = ['Slowest', 'Slow', 'Normal', 'Fast', 'Fastest']
+export const speeds = ['Slowest', 'Slow', 'Normal', 'Fast', 'Fastest']
 
 type Props = {
   settings: Settings
@@ -70,7 +70,7 @@ function Fader({ selected, settings, update, name, label, min, max }: Props & {
   </label>
 }
 
-export function Controls(props: Props) {
+export function Controls(props: Props & { calibrate?: () => void; waiting: boolean }) {
   const { settings, update, locked, selected, select } = props
   return <fieldset className="tuning" disabled={locked} aria-label={selected + ' edge settings'}>
     <div className="edge-tools">
@@ -86,6 +86,12 @@ export function Controls(props: Props) {
         onClick={() => update(toggleLink(settings, selected))}>
         <Link2 size={16} />{settings.linked ? 'Linked' : 'Link from ' + selected}
       </button>
+      {props.calibrate && <button className="calibrate" onClick={props.calibrate}
+        title={settings[selected].action === 'off' ? 'Choose an action first' : 'Measure three swipes on the ' + selected + ' edge'}
+        disabled={props.waiting || settings[selected].action === 'off'}>Calibrate</button>}
+      <button className="text reset-edge" aria-label={'Reset ' + selected + ' edge tuning'}
+        title={'Reset ' + selected + ' edge tuning' + (settings.linked ? ' and unlink edges' : '')}
+        onClick={() => update(resetEdge(settings, selected))}><RotateCcw size={15} /></button>
       <button className="text swap" onClick={() => update(swap(settings))}>
         <ArrowLeftRight size={16} />Swap actions
       </button>

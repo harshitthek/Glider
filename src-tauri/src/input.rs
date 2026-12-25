@@ -214,7 +214,7 @@ fn packet(msg: &MSG, device: &mut Option<Device>, state: &Shared, wake: &SyncSen
     for report in hid[8..].chunks_exact_mut(length).take(count) {
         let frame = pad.read(report)?;
         if frame.is_none() && pad.batch.remaining == 0 { continue; }
-        if state.lock().unwrap().receive_report(frame, epoch, msg.time, Instant::now()) {
+        if state.lock().unwrap().receive_touchpad(pad.handle.0 as usize, frame, epoch, msg.time, Instant::now()) {
             let _ = wake.try_send(());
         }
     }
