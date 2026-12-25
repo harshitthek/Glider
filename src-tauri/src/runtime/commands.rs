@@ -66,10 +66,14 @@ impl Queue {
         Ok(())
     }
 
-    fn expire(&mut self, now: Instant) -> bool {
-        let before = self.jobs.len();
-        self.jobs.retain(|job| now < job.expires);
-        before != self.jobs.len()
+    fn expire(&mut self, now: Instant) -> Option<u64> {
+        let mut last = None;
+        self.jobs.retain(|job| {
+            if now < job.expires { return true; }
+            last = Some(job.contact);
+            false
+        });
+        last
     }
 }
 
@@ -92,24 +96,25 @@ impl Runtime {
             self.commands.input_delay = Duration::from_millis(u64::from(message_age_ms));
             if self.commands.input_delay >= MAX_AGE {
                 self.cancel(true);
-                self.command_error(EXPIRED);
+                self.command_error(self.commands.contact, EXPIRED);
             }
         }
     }
 
-    fn command_error(&mut self, message: &'static str) {
-        self.commands.error_contact = Some(self.commands.contact);
+    fn command_error(&mut self, contact: u64, message: &'static str) {
+        if self.commands.error_contact.is_some_and(|failed| failed > contact) { return; }
+        self.commands.error_contact = Some(contact);
         self.view.command_error = Some(message);
     }
 
     fn expire_commands(&mut self, now: Instant) {
-        if self.commands.expire(now) { self.command_error(EXPIRED); }
+        if let Some(contact) = self.commands.expire(now) { self.command_error(contact, EXPIRED); }
     }
 
     pub(super) fn queue_command(&mut self, intent: MediaPreview, now: Instant) {
         self.expire_commands(now);
         if let Err(message) = self.commands.push(intent, now) {
-            self.command_error(message);
+            self.command_error(self.commands.contact, message);
         }
     }
 
@@ -128,21 +133,21 @@ impl Runtime {
     }
 
     fn finish_command(&mut self, job: Job, result: Result<(), &'static str>) {
+        // A cancellation can discard the job after Windows accepted the write.
+        if result.is_ok() && job.command == Command::Mute && self.view.live {
+            self.levels.written(Action::Volume);
+            self.refresh_levels();
+        }
         if !self.commands.jobs.front().is_some_and(|next| next.id == job.id) { return; }
         self.commands.jobs.pop_front();
         if let Err(message) = result {
             self.commands.jobs.retain(|next| next.contact != job.contact);
-            self.commands.error_contact = Some(job.contact);
-            self.view.command_error = Some(message);
+            self.command_error(job.contact, message);
             return;
         }
         if self.commands.error_contact.is_some_and(|failed| failed < job.contact) {
             self.view.command_error = None;
             self.commands.error_contact = None;
-        }
-        if job.command == Command::Mute {
-            self.levels.written(Action::Volume);
-            self.refresh_levels();
         }
     }
 }
@@ -159,8 +164,8 @@ pub(super) fn start(shared: &Shared) {
                 let job = state.lock().unwrap().next_command(Instant::now());
                 let Some(job) = job else { break };
                 let result = output.send(job.command, job.target, || {
-                    let mut state = state.lock().unwrap();
-                    state.allowed(job, commands::foreground(), Instant::now())
+                    let mut guard = state.lock().unwrap();
+                    guard.allowed(job, commands::foreground(), Instant::now()).then_some(guard)
                 });
                 state.lock().unwrap().finish_command(job, result);
                 std::thread::sleep(Duration::from_millis(60));
@@ -390,6 +395,39 @@ mod tests {
         state.finish_command(job, Err("player unavailable"));
         assert_eq!(state.view.command_error, Some("player unavailable"));
         assert_eq!(drain(&mut state, at(start, 52)), [Command::Next]);
+        assert!(state.view.command_error.is_none());
+    }
+
+    #[test]
+    fn expiry_is_attributed_to_the_swipe_that_queued_the_step() {
+        let mut state = live();
+        let start = Instant::now();
+        for ms in [0, 30] {
+            state.commands.input_delay = if ms == 0 { Duration::from_millis(450) } else { Duration::ZERO };
+            report(&mut state, start, ms, Some((0.30, 0.05)));
+            report(&mut state, start, ms + 10, Some((0.50, 0.05)));
+            report(&mut state, start, ms + 20, None);
+        }
+        let second = state.next_command(at(start, 60)).unwrap();
+        assert_eq!(state.view.command_error, Some(EXPIRED));
+        state.finish_command(second, Ok(()));
+        assert!(state.view.command_error.is_none());
+    }
+
+    #[test]
+    fn completed_mute_after_escape_refreshes_live_audio_without_restoring_commands() {
+        let mut state = live();
+        let start = Instant::now();
+        for ms in [0, 200, 400] { report(&mut state, start, ms, Some((0.03, 0.05))); }
+        state.input_tick(at(start, 500), 500);
+        report(&mut state, start, 520, None);
+        let job = state.next_command(at(start, 521)).unwrap();
+        assert_eq!(job.command, Command::Mute);
+        state.key(true, 522);
+        state.view.reading = false;
+        state.finish_command(job, Ok(()));
+        assert!(state.view.reading);
+        assert!(state.commands.jobs.is_empty());
         assert!(state.view.command_error.is_none());
     }
 

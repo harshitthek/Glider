@@ -86,8 +86,10 @@ pub struct Output(bool);
 impl Output {
     pub fn new() -> Self { Self(unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() }) }
 
-    pub fn send(&mut self, command: Command, target: Destination, allowed: impl Fn() -> bool) -> Result<()> {
-        if !allowed() { return Err(CANCELLED); }
+    // A permit holds the runtime lock only across the final check and Windows
+    // submission. Never keep one while querying devices or waiting for a player.
+    pub fn send<G>(&mut self, command: Command, target: Destination, permit: impl Fn() -> Option<G>) -> Result<()> {
+        if permit().is_none() { return Err(CANCELLED); }
         match command {
             Command::Shortcut(chord) => {
                 if target.generation == 0 {
@@ -96,12 +98,12 @@ impl Output {
                 if target.process == std::process::id() {
                     return Err("Switch to the app that should receive the shortcut.");
                 }
-                send_chord(chord, |vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }, allowed,
+                send_chord(chord, |vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }, permit,
                     |keys| send_keys(keys, target))
             }
             _ if !self.0 => Err("Windows media controls are unavailable."),
-            Command::Mute => toggle_mute(allowed),
-            _ => playback(command, allowed),
+            Command::Mute => toggle_mute(permit),
+            _ => playback(command, permit),
         }
     }
 }
@@ -112,14 +114,14 @@ impl Drop for Output {
     }
 }
 
-fn toggle_mute(allowed: impl Fn() -> bool) -> Result<()> {
+fn toggle_mute<G>(permit: impl Fn() -> Option<G>) -> Result<()> {
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)
             .map_err(|_| AUDIO)?;
         let endpoint: IAudioEndpointVolume = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)
             .and_then(|d| d.Activate(CLSCTX_ALL, None)).map_err(|_| AUDIO)?;
         let muted = endpoint.GetMute().map_err(|_| AUDIO)?.as_bool();
-        if !allowed() { return Err(CANCELLED); }
+        let _guard = permit().ok_or(CANCELLED)?;
         endpoint.SetMute(!muted, std::ptr::null()).map_err(|_| AUDIO)
     }
 }
@@ -151,29 +153,29 @@ fn player_result<T: windows_core::RuntimeType + 'static>(
     op.GetResults().map_err(|_| failure)
 }
 
-fn playback(command: Command, allowed: impl Fn() -> bool) -> Result<()> {
+fn playback<G>(command: Command, permit: impl Fn() -> Option<G>) -> Result<()> {
     let sessions = player_result(Sessions::RequestAsync(), PLAYER)?;
-    if !allowed() { return Err(CANCELLED); }
+    if permit().is_none() { return Err(CANCELLED); }
     let session = sessions.GetCurrentSession().map_err(|_| PLAYER)?;
     let info = session.GetPlaybackInfo().map_err(|_| PLAYER)?;
     let controls = info.Controls().map_err(|_| UNSUPPORTED)?;
     let check = || {
-        if sessions.GetCurrentSession().ok().as_ref() != Some(&session) || !allowed() {
+        if sessions.GetCurrentSession().ok().as_ref() != Some(&session) {
             return Err(CANCELLED);
         }
-        Ok(())
+        permit().ok_or(CANCELLED)
     };
     let request = match command {
         Command::Next if controls.IsNextEnabled().unwrap_or(false) => {
-            check()?;
+            let _guard = check()?;
             session.TrySkipNextAsync()
         }
         Command::Previous if controls.IsPreviousEnabled().unwrap_or(false) => {
-            check()?;
+            let _guard = check()?;
             session.TrySkipPreviousAsync()
         }
         Command::PlayPause if controls.IsPlayPauseToggleEnabled().unwrap_or(false) => {
-            check()?;
+            let _guard = check()?;
             session.TryTogglePlayPauseAsync()
         }
         Command::SeekBack | Command::SeekForward if controls.IsPlaybackPositionEnabled().unwrap_or(false) => {
@@ -192,7 +194,7 @@ fn playback(command: Command, allowed: impl Fn() -> bool) -> Result<()> {
                 (now.saturating_sub(updated).max(0) as f64 * rate) as i64
             } else { 0 };
             let target = seek_target(position.saturating_add(elapsed), min, max, command == Command::SeekForward)?;
-            check()?;
+            let _guard = check()?;
             session.TryChangePlaybackPositionAsync(target)
         }
         _ => return Err(UNSUPPORTED),
@@ -229,8 +231,8 @@ fn send_keys(keys: &[Key], target: Destination) -> usize {
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) as usize }
 }
 
-fn send_chord(
-    chord: Shortcut, held: impl Fn(u8) -> bool, allowed: impl Fn() -> bool,
+fn send_chord<G>(
+    chord: Shortcut, held: impl Fn(u8) -> bool, permit: impl Fn() -> Option<G>,
     mut send: impl FnMut(&[Key]) -> usize,
 ) -> Result<()> {
     if !chord.valid() { return Err("Unsupported shortcut."); }
@@ -242,10 +244,12 @@ fn send_chord(
     keys.push(chord.key);
     let mut events: Vec<_> = keys.iter().map(|&code| Key { code, up: false }).collect();
     events.extend(keys.iter().rev().map(|&code| Key { code, up: true }));
-    if !allowed() { return Err(CANCELLED); }
     // A single batch keeps the presses and releases contiguous. On a partial
     // insert, send only the outstanding releases, even if focus changed.
-    let sent = send(&events);
+    let sent = {
+        let _guard = permit().ok_or(CANCELLED)?;
+        send(&events)
+    };
     if sent == events.len() { return Ok(()); }
     let outstanding = sent.min(events.len().saturating_sub(sent));
     let mut stuck = false;
@@ -267,7 +271,7 @@ mod tests {
     fn missing_window_tracking_refuses_shortcuts_before_reading_keys() {
         let target = Destination { window: 1, process: std::process::id(), generation: 0 };
         let mut output = Output(false);
-        assert_eq!(output.send(Command::Shortcut(CHORD), target, || true),
+        assert_eq!(output.send(Command::Shortcut(CHORD), target, || Some(())),
             Err("Window tracking unavailable. Restart Gliscor before using shortcuts."));
     }
 
@@ -288,7 +292,7 @@ mod tests {
     fn partial_batches_release_exactly_the_keys_that_were_pressed() {
         for prefix in 0..=6 {
             let mut heard = vec![];
-            let result = send_chord(CHORD, |_| false, || true, |keys| {
+            let result = send_chord(CHORD, |_| false, || Some(()), |keys| {
                 let sent = if keys.len() > 1 { prefix } else { 1 };
                 heard.extend_from_slice(&keys[..sent]);
                 sent
@@ -304,7 +308,7 @@ mod tests {
     #[test]
     fn blocked_release_does_not_skip_remaining_modifiers() {
         let mut releases = vec![];
-        let result = send_chord(CHORD, |_| false, || true, |keys| {
+        let result = send_chord(CHORD, |_| false, || Some(()), |keys| {
             if keys.len() > 1 { return 3; }
             assert!(keys[0].up);
             releases.push(keys[0].code);
@@ -317,11 +321,22 @@ mod tests {
     #[test]
     fn held_keys_invalid_bindings_and_focus_loss_emit_nothing() {
         for held in [0x10, 0x11, 0x12, 0x5b, 0x5c, b'K'] {
-            assert!(send_chord(CHORD, |key| key == held, || true, |_| panic!()).is_err());
+            assert!(send_chord(CHORD, |key| key == held, || Some(()), |_| panic!()).is_err());
         }
         let invalid = Shortcut { key: 0, ..CHORD };
-        assert!(send_chord(invalid, |_| false, || true, |_| panic!()).is_err());
-        assert_eq!(send_chord(CHORD, |_| false, || false, |_| panic!()), Err(CANCELLED));
+        assert!(send_chord(invalid, |_| false, || Some(()), |_| panic!()).is_err());
+        assert_eq!(send_chord(CHORD, |_| false, || None::<()>, |_| panic!()), Err(CANCELLED));
+    }
+
+    #[test]
+    fn cancellation_cannot_run_between_authorization_and_shortcut_submission() {
+        let lock = std::sync::Mutex::new(());
+        let sent = send_chord(CHORD, |_| false, || lock.try_lock().ok(), |keys| {
+            assert!(lock.try_lock().is_err());
+            keys.len()
+        });
+        assert!(sent.is_ok());
+        assert!(lock.try_lock().is_ok());
     }
 
     #[test]
