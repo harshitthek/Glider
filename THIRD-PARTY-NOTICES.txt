@@ -1,5 +1,4 @@
-Windows touchpad and panel brightness code adapted from Margin
-https://github.com/arxhr007/margin/tree/7275d90f0720ddb13581e3140557e065b93614a8
+Portions of the Windows touchpad reader and built-in display brightness control
 
 MIT License
 

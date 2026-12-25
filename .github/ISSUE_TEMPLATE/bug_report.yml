@@ -1,0 +1,55 @@
+name: Bug report
+description: Report a reproducible problem with input, settings or Windows controls.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a vulnerability, [report privately](https://github.com/harshitthek/Gliscor/security/advisories/new).
+        Remove usernames, serial numbers and unrelated windows from anything you share.
+  - type: input
+    id: version
+    attributes:
+      label: App version or build
+      description: Include the release, commit or Actions run link.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Windows build and laptop model
+      description: Include an attached mouse or external monitor if relevant.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Where does it happen?
+      options:
+        - Preview
+        - Live
+        - Both modes
+        - Startup or installation
+        - Browser demo
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Give the assigned edge, tuning, starting position and motion if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead?
+      description: Include the exact status message, observed levels and how often this happens.
+    validations:
+      required: true

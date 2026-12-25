@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a behavior, control or workflow.
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe a specific task and where Gliscor gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What should happen?
+      description: For a gesture, describe the starting point, motion, action and how to cancel.
+    validations:
+      required: true
+  - type: textarea
+    id: conflicts
+    attributes:
+      label: What should keep working?
+      description: Mention other gestures, Windows behavior or accessibility needs.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What have you tried?

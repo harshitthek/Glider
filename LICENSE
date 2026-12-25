@@ -1,0 +1,68 @@
+Gliscor Source-Available License, version 1.0
+
+Copyright (c) 2026 Harshit Sharma
+
+1. What this covers
+
+These terms cover the original Gliscor code, documentation and artwork distributed
+with this license (the "Work"). Third-party materials keep their own licenses.
+See THIRD-PARTY-NOTICES.txt for the terms that apply to those portions.
+Nothing here limits rights you already have in those materials or under
+applicable law.
+
+2. Permission
+
+Subject to the terms below, each copyright holder grants you a worldwide,
+non-exclusive, royalty-free license to run, study, copy, fork, modify, contribute
+to and distribute the Work, including modified versions, for purposes that do
+not monetize the Work.
+
+You may use Gliscor as a tool in your own work, including paid work. For example,
+adjusting the volume on a work laptop does not require separate permission.
+
+3. Credit and changes
+
+Keep this license, copyright notices and applicable third-party notices with
+every copy you distribute. Pass these terms on with the portions of the Work
+you redistribute, whether as source or binaries.
+
+If you publicly distribute, demonstrate, provide access to or showcase your
+use of the Work, clearly credit Gliscor by Harshit Sharma and link to
+https://github.com/harshitthek/Gliscor in a place your audience can find.
+Examples include a fork's README, an About screen or a demonstration's
+description. Incidental use of Gliscor to adjust a device while presenting
+unrelated material does not require a credit.
+
+If your public version includes changes, identify it as modified, name the
+person or project responsible for the changes and describe the material
+changes. Do not imply that a fork is an official Gliscor release or that the
+original authors endorse it. Private edits need no public announcement.
+
+4. Monetization requires prior written permission
+
+You may not earn money from the Work or a modified version without prior
+written permission from the applicable copyright holders. This includes
+selling copies or licenses, charging for access, bundling the Work with a
+paid product or service, and earning advertising or sponsorship revenue
+from providing the Work. These restrictions apply even if you change its
+name, interface or packaging.
+
+To request permission, contact the maintainer through the repository above.
+An unanswered request does not grant permission.
+
+5. Contributions
+
+You retain copyright in your contributions. By intentionally submitting a
+contribution for inclusion in Gliscor, you offer it under these same terms
+unless otherwise agreed in writing. This does not transfer ownership or
+grant separate permission to monetize your contribution.
+
+6. Termination and disclaimer
+
+Your permissions under this license end if you violate its terms. They may
+be reinstated by written agreement with the applicable copyright holders.
+
+To the extent permitted by law, the Work is provided as is, without warranties
+of any kind, including merchantability, fitness for a particular purpose and
+noninfringement. The authors and copyright holders are not liable for claims,
+losses or damages arising from the Work or its use.

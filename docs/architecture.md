@@ -1,0 +1,44 @@
+# How a swipe reaches Windows
+
+The React window displays a snapshot of the Rust runtime. The native input thread keeps processing contacts when the window is minimized. Dragging the on-screen pad in a browser uses a separate simulation.
+
+```mermaid
+flowchart TD
+    HID["Windows Raw Input"] --> Frames["Decode HID reports into contact frames"]
+    Frames --> Gesture["Choose an edge and count movement"]
+    Gesture --> Runtime["Rust runtime"]
+    Runtime --> Preview["Preview levels and guides"]
+    Runtime --> Queue["Live adjustment queue"]
+    Queue --> Audio["Default audio endpoint"]
+    Queue --> Panel["Built-in panel via WMI"]
+    Reader["Isolated level reader"] --> Runtime
+    Runtime --> UI["Tauri snapshot → React"]
+    Runtime --> Meter["Windows level meter"]
+    UI -->|Settings and mode changes| Runtime
+```
+
+## Follow one swipe
+
+1. [Input](../src-tauri/src/input.rs) reconstructs complete frames. A pad can split one multi-finger frame across reports. The runtime can cancel as soon as a second finger is known, without displaying successive partial contact sets.
+2. [Gesture recognition](../src-tauri/src/gesture.rs) picks candidates at touch-down. [Regions](../src-tauri/src/gesture/zones.rs) describe the same boundaries the zone guide draws. A dominant direction resolves an overlap. A center start cannot acquire an edge later.
+3. The recognizer rounds travel in millionths of the pad dimension. It subtracts the previously emitted whole steps from the new total. At Normal speed a half-height swipe gives 15 whole steps of two points each, regardless of how many reports delivered the movement.
+4. [Runtime](../src-tauri/src/runtime.rs) applies Preview deltas to its in-memory meters. In Live, [delivery](../src-tauri/src/runtime/delivery.rs) combines adjustments within a swipe and preserves reversals near 0 and 100. A worker reads the starting level and rechecks the ticket before writing.
+5. [Windows output](../src-tauri/src/output.rs) adjusts the default audio endpoint or the built-in panel. [The level monitor](../src-tauri/src/runtime/levels.rs) rejects readings superseded by a newer request or write. [React](../frontend/main.tsx) receives the latest snapshot.
+
+## Interruptions
+
+| Boundary | Behavior |
+| --- | --- |
+| 250 ms without a valid report during contact | Cancel the gesture, clear the displayed contacts and require lift. |
+| Normal lift | Let the final pending level finish. |
+| Click, extra finger or changed contact | Reject the contact and discard its pending adjustment. |
+| Lock, suspend or device transition | [Lifecycle signals](../src-tauri/src/lifecycle.rs) invalidate earlier work. An operation Windows already accepted may still finish. |
+| Blocked level query | [The reader](../src-tauri/src/output/probe.rs) runs in a child process with a four-second request deadline. A failed reader can be replaced. |
+
+The action worker schedules writes at least 16 ms apart. Actual response time also depends on the device. [Pointer hold](../src-tauri/src/input/pointer.rs) checks device isolation and gesture state separately so a slow output cannot keep the cursor held.
+
+## Configuration boundaries
+
+The tray and output workers use applied settings. An unsaved Preview draft can change recognition without writing preferences. The calibration and zone guides reject stale requests after a focus or mode change. [Configuration](../src-tauri/src/config.rs) decodes older formats without writing on load.
+
+[Development setup](development.md) · [Test fixtures](testing.md)

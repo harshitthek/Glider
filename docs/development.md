@@ -1,0 +1,56 @@
+# Development setup
+
+The desktop application uses React and TypeScript in a Tauri window. Rust owns the Windows touchpad reader and device controls. You can work on layout, the browser demo and shared gesture fixtures without installing Rust.
+
+## Frontend only
+
+Use Node.js 24 and npm. In PowerShell, start in the folder where you want to keep Gliscor. If you already have a checkout, open it and skip the first two commands.
+
+```powershell
+git clone https://github.com/harshitthek/Gliscor.git
+Set-Location Gliscor
+npm ci --ignore-scripts
+npm run dev
+```
+
+Open [the local demo](http://127.0.0.1:1420) and drag up or down inside either strip. The demo uses a mouse and simulated levels. It has no connection to Windows controls. Stop the dev server before launching Tauri, which starts its own server on the same port.
+
+```powershell
+npm test
+npm run build
+```
+
+The production frontend goes into `dist/`. [The testing guide](testing.md) covers the desktop UI simulation in Edge.
+
+## Windows desktop
+
+Use Windows 11 x64, stable Rust targeting MSVC, Microsoft C++ build tools, a Windows SDK and WebView2. Check [Tauri’s Windows prerequisites](https://v2.tauri.app/start/prerequisites/) for the current setup. Install the frontend dependencies first.
+
+```powershell
+npm run tauri -- icon frontend/mark.svg
+npm run tauri -- dev
+```
+
+Quit any other copy before launching. Gliscor uses a single application instance. The development executable shares the same application identifier and preferences as the portable build. Back up settings before changing configuration code. Use Preview or an isolated test account for development.
+
+For a release-mode executable without creating an installer, run the following after generating the icon.
+
+```powershell
+npm run tauri -- build --no-bundle -- --locked
+```
+
+The executable is `src-tauri\target\release\gliscor.exe`. The [Windows workflow](../.github/workflows/windows.yml) provides an alternative if local toolchain space is limited.
+
+## Find the right file
+
+| Change | Start here |
+| --- | --- |
+| Main window, Preview state or settings | [main.tsx](../frontend/main.tsx), [preferences.tsx](../frontend/preferences.tsx) |
+| Touchpad drawing and boundaries | [surface.tsx](../frontend/surface.tsx), [controls.tsx](../frontend/controls.tsx) |
+| Calibration or extra zones | [calibration.tsx](../frontend/calibration.tsx), [zones.tsx](../frontend/zones.tsx) |
+| Browser gesture model | [model.ts](../frontend/model.ts) |
+| Input and gesture rules | [input.rs](../src-tauri/src/input.rs), [gesture.rs](../src-tauri/src/gesture.rs) |
+| Tauri commands, tray and startup | [main.rs](../src-tauri/src/main.rs), [config.rs](../src-tauri/src/config.rs) |
+| Device output and readback | [Architecture](architecture.md) |
+
+Use the lockfiles checked into the repository. Regenerate an affected lockfile with the corresponding package manager when changing dependencies. Confirm the locked build on Windows before release.

@@ -1,4 +1,4 @@
-//! Windows HID reader. Adapted from Margin's touchpad/raw.rs (see THIRD-PARTY-NOTICES.txt).
+//! Windows HID reader for Precision Touchpad reports.
 pub mod hud;
 mod pointer;
 
