@@ -1,7 +1,7 @@
 use crate::gesture::zones::{Command, Shortcut};
 use std::{sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::Duration};
+use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
 use windows::{
-    Foundation::{AsyncOperationCompletedHandler, IAsyncOperation},
     Media::Control::{
         GlobalSystemMediaTransportControlsSessionManager as Sessions,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,

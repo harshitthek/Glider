@@ -7,11 +7,12 @@ pub mod probe;
 use crate::{gesture::Action, lifecycle::Signals};
 use std::sync::Arc;
 use windows::{
-    core::{w, BSTR, VARIANT},
+    core::{w, BSTR},
     Win32::{
         System::{
             Com::*,
             Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
+            Variant::VARIANT,
             Wmi::*,
         },
     },

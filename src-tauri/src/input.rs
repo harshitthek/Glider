@@ -84,7 +84,7 @@ struct Device {
 fn contains(cap: &HIDP_VALUE_CAPS, usage: u16) -> bool {
     // Select the HID usage union arm indicated by IsRange.
     unsafe {
-        if cap.IsRange.as_bool() {
+        if cap.IsRange {
             (cap.Anonymous.Range.UsageMin..=cap.Anonymous.Range.UsageMax).contains(&usage)
         } else {
             cap.Anonymous.NotRange.Usage == usage
@@ -95,14 +95,14 @@ fn contains(cap: &HIDP_VALUE_CAPS, usage: u16) -> bool {
 impl Device {
     fn open(handle: HANDLE) -> Option<Self> {
         let mut bytes = 0;
-        unsafe { GetRawInputDeviceInfoW(handle, RIDI_PREPARSEDDATA, None, &mut bytes) };
+        unsafe { GetRawInputDeviceInfoW(Some(handle), RIDI_PREPARSEDDATA, None, &mut bytes) };
         if !(1..=1_048_576).contains(&bytes) {
             return None;
         }
         // Keep descriptor storage aligned and alive as long as the HID parser uses it.
         let mut descriptor = vec![0u64; (bytes as usize).div_ceil(8)];
         let dest = descriptor.as_mut_ptr().cast();
-        if unsafe { GetRawInputDeviceInfoW(handle, RIDI_PREPARSEDDATA, Some(dest), &mut bytes) } == u32::MAX {
+        if unsafe { GetRawInputDeviceInfoW(Some(handle), RIDI_PREPARSEDDATA, Some(dest), &mut bytes) } == u32::MAX {
             return None;
         }
         let data = PHIDP_PREPARSED_DATA(descriptor.as_ptr() as isize);
@@ -141,7 +141,7 @@ impl Device {
         let value = |page, link, usage, bytes: &[u8]| {
             let mut v = 0;
             let status = unsafe {
-                HidP_GetUsageValue(HidP_Input, page, link, usage, &mut v, data, bytes)
+                HidP_GetUsageValue(HidP_Input, page, Some(link), usage, &mut v, data, bytes)
             };
             (status == HIDP_STATUS_SUCCESS).then_some(v)
         };
@@ -149,7 +149,7 @@ impl Device {
         batch.begin(value(DIGITIZER, 0, COUNT, report)? as usize)?;
         let mut flags = [0u16; 32];
         let mut n = flags.len() as u32;
-        let buttons = unsafe { HidP_GetUsages(HidP_Input, 9, 0, flags.as_mut_ptr(), &mut n, data, report) };
+        let buttons = unsafe { HidP_GetUsages(HidP_Input, 9, None, flags.as_mut_ptr(), &mut n, data, report) };
         batch.frame.blocked |= buttons == HIDP_STATUS_SUCCESS && n > 0;
         // A count of zero with no batch may be an orphaned continuation.
         // Check every slot for a tip before accepting it as a lift.
@@ -159,7 +159,7 @@ impl Device {
             if !verify_lift { batch.remaining -= 1; }
             n = flags.len() as u32;
             let status = unsafe {
-                HidP_GetUsages(HidP_Input, DIGITIZER, slot.link, flags.as_mut_ptr(), &mut n, data, report)
+                HidP_GetUsages(HidP_Input, DIGITIZER, Some(slot.link), flags.as_mut_ptr(), &mut n, data, report)
             };
             if status != HIDP_STATUS_SUCCESS { return None; }
             let used = flags.get(..n as usize)?;
@@ -271,7 +271,7 @@ impl Drop for Listener {
     fn drop(&mut self) {
         unsafe {
             if self.registered { let _ = WTSUnRegisterSessionNotification(self.hwnd); }
-            let _ = KillTimer(self.hwnd, 1);
+            let _ = KillTimer(Some(self.hwnd), 1);
             let _ = DestroyWindow(self.hwnd);
         }
     }
@@ -288,10 +288,10 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
             hInstance: instance, lpfnWndProc: Some(window_proc),
             lpszClassName: w!("Gliscor.Input.2"), ..Default::default()
         };
-        if RegisterClassW(&class) == 0 { return Err(windows::core::Error::from_win32()); }
+        if RegisterClassW(&class) == 0 { return Err(windows::core::Error::from_thread()); }
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.lpszClassName, w!("Gliscor Input"), WS_POPUP,
-            0, 0, 0, 0, HWND::default(), HMENU::default(), instance, None,
+            0, 0, 0, 0, None, None, Some(instance), None,
         )?;
         let target = RAWINPUTDEVICE {
             usUsagePage: DIGITIZER, usUsage: PAD,
@@ -307,8 +307,8 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
         } else {
             state.lock().unwrap().view.status = "Waiting for Windows session services";
         }
-        if SetTimer(hwnd, 1, if listener.registered { 50 } else { 1000 }, None) == 0 {
-            return Err(windows::core::Error::from_win32());
+        if SetTimer(Some(hwnd), 1, if listener.registered { 50 } else { 1000 }, None) == 0 {
+            return Err(windows::core::Error::from_thread());
         }
         let _focus_watch = crate::output::commands::FocusWatch::install();
         let mut hud = hud::Hud::new().ok();
@@ -319,12 +319,12 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
         let mut device: Option<Device> = None;
         let mut epoch = signals.epoch();
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             if !listener.registered {
                 if msg.message == WM_TIMER && WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok() {
                     listener.registered = true;
                     RegisterRawInputDevices(&[target], size_of::<RAWINPUTDEVICE>() as u32)?;
-                    if SetTimer(hwnd, 1, 50, None) == 0 { return Err(windows::core::Error::from_win32()); }
+                    if SetTimer(Some(hwnd), 1, 50, None) == 0 { return Err(windows::core::Error::from_thread()); }
                     state.lock().unwrap().view.status = "Waiting for touch";
                 }
                 DispatchMessageW(&msg);

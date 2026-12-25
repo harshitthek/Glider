@@ -20,7 +20,7 @@ fn device_name(handle: HANDLE) -> Option<String> {
     let mut name = [0u16; 1024];
     let mut size = name.len() as u32;
     let length = unsafe {
-        GetRawInputDeviceInfoW(handle, RIDI_DEVICENAME, Some(name.as_mut_ptr().cast()), &mut size)
+        GetRawInputDeviceInfoW(Some(handle), RIDI_DEVICENAME, Some(name.as_mut_ptr().cast()), &mut size)
     };
     let name = name.get(..length as usize)?;
     Some(String::from_utf16(name).ok()?.to_ascii_uppercase())
@@ -51,14 +51,14 @@ unsafe extern "system" fn movement(code: i32, event: WPARAM, data: LPARAM) -> LR
         });
         if hold { return LRESULT(1); }
     }
-    CallNextHookEx(HHOOK::default(), code, event, data)
+    CallNextHookEx(None, code, event, data)
 }
 
 pub(super) struct Hook(HHOOK);
 
 impl Hook {
     pub fn install(instance: HINSTANCE) -> Option<Self> {
-        unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(movement), instance, 0).ok().map(Self) }
+        unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(movement), Some(instance), 0).ok().map(Self) }
     }
 }
 

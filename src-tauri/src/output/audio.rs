@@ -6,7 +6,7 @@ use windows::{
     Win32::{
         Media::Audio::*,
         System::Com::{CoCreateInstance, CLSCTX_ALL, CLSCTX_INPROC_SERVER},
-        UI::Shell::PropertiesSystem::PROPERTYKEY,
+        Foundation::PROPERTYKEY,
     },
 };
 
