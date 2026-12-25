@@ -6,7 +6,9 @@ Gliscor needs to see touchpad contacts when another application has focus. Minim
 | --- | --- | --- |
 | Touch positions, contact IDs and timing | Detect an edge, track travel and cancel uncertain input | In memory during recognition and display |
 | Calibration samples | Estimate the width and sensitivity for one edge | In memory until the guide ends. Applying the result saves the settings. |
-| Keyboard activity | Apply an optional typing pause and recognize Esc for pointer hold | The typing guard keeps the last keypress time. It does not save the text you type. |
+| Keyboard activity | Pause after typing, recognize Esc and check held keys before a shortcut | The typing guard keeps the last keypress time. It does not save the text you type. |
+| Foreground changes | Cancel pending commands when the active window changes | A counter tracks switches. Live zones compare window and process IDs in memory. |
+| Media session | Send playback requests and check supported controls and seek limits | Queried when a command runs |
 | Pointer device identities | Check whether a movement hook can safely hold the touchpad pointer | In memory for the current device setup |
 | Volume, mute and brightness readings | Show actual levels and calculate Live changes | Runtime state |
 | Preferences and remembered mode | Restore the next session | `%APPDATA%\dev.harshitthek.glider\settings.json` |

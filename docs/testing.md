@@ -42,7 +42,10 @@ Record the commit, laptop model, Windows build, audio output, panel and any atta
 | Preview each side, then start in the middle | Only contacts beginning inside an active strip change a preview meter. Windows levels stay unchanged. |
 | Add a second finger or click during a swipe | The gesture stops until lift. Ordinary two-finger scrolling still works. |
 | Calibrate, discard, then calibrate and apply | Only the applied tuning survives restart. |
-| Cross a split, try a diagonal corner and close the guide | One region wins or none. The extra map clears on close. |
+| Edit a split, try a diagonal corner and close with **Done** | One region wins or none. The editor discards unkept changes. |
+| Save a zone with **Keep zones** and **Apply changes**, then reopen it | The saved assignment returns. Preview displays commands without sending them. |
+| Try a 32% track swipe in a supported player | Two track requests. A toggle fires once per swipe. |
+| Try a harmless shortcut with two empty editor windows, then switch away and back mid-swipe | Switching windows cancels the pending shortcut. Check both windows for unintended input. |
 | Adjust each Live level with the window minimized | The intended Windows control changes. Volume adjustments preserve mute. |
 | Try pointer hold, lift, Esc, tray pause and an external mouse | Movement always returns. Other pointing devices stay usable. |
 | Lock, unlock, sleep and resume | A previous contact cannot produce a new adjustment. |

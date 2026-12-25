@@ -40,7 +40,7 @@ If the result is `False`, stop and check the download. A matching hash confirms 
 
 1. Open the executable. A fresh configuration starts in **Preview**. Place one finger near the left edge of the physical pad and move up.
 2. Look for a moving contact and a rising volume meter. Move down the right edge to lower the brightness meter. Your Windows levels stay unchanged.
-3. Select **Live** when you’re ready to control Windows. The meters will switch to readings from your devices.
+3. Select **Live** when you’re ready to control Windows. The development build requests device readings immediately. In Glider v0.1 the meters show dashes until you successfully adjust each level.
 
 If nothing moves, follow [the input checks](troubleshooting.md#no-touch-appears).
 

@@ -4,7 +4,7 @@ Start in **Preview** and lift all fingers. If the contact dot follows your finge
 
 ## No touch appears
 
-1. Confirm you opened `Gliscor.exe`. The browser demo uses mouse drags on the drawing. The desktop application reads the physical pad.
+1. Open `Gliscor.exe` for the development build or `Glider.exe` for v0.1. The desktop app reads the physical touchpad. The browser demo responds to mouse drags on the drawing.
 2. Confirm the touchpad is enabled in Windows. An attached mouse can affect whether Windows keeps the pad enabled.
 3. Move one finger across the middle of the pad. Look for the contact dot, then lift. A center start should leave both meters alone.
 4. If the problem began after sleep or a device change, lift completely and start a new swipe. If needed, quit from the tray and reopen the app.
@@ -30,6 +30,12 @@ You can assign volume to either edge and disable the other one.
 ## Volume changes but I hear nothing
 
 Check the Windows default audio output and mute state. A crossed-out speaker means mute is active. A volume swipe preserves mute. After changing Bluetooth or USB outputs, lift and begin a fresh swipe.
+
+## Media or shortcuts do nothing
+
+In Preview, confirm that the strip shows the expected command. Choose **Keep zones**, **Apply changes** and **Live**. For playback, start a track in a player with Windows media controls. Some players allow pause but cannot seek. Check which player Windows is controlling.
+
+For a shortcut, release the modifiers and focus the receiving app before touching the pad. A window switch, Esc or a delay can cancel a pending action. If Gliscor reports that window tracking is unavailable, restart Gliscor. Check what the app actually received before repeating a gesture.
 
 ## The pointer still moves
 

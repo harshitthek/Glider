@@ -19,6 +19,8 @@ If this prints False, stop and check the download. The checksum does not prove t
 3. Select an edge to adjust its width, sensitivity or direction. Apply or discard changes before switching to Live.
 4. Select Live to control Windows and minimize the app. Use the tray’s Switch to preview command to pause, or Quit to exit.
 
+To add media controls or a shortcut, choose Try zones in Preview. Assign a top or bottom strip, test it and choose Keep zones, then Apply changes. In Live, keep the intended window focused until a shortcut finishes. A last-moment switch can redirect keys.
+
 If the pointer is held, lift your finger or press Esc. If a control stops responding, lift all fingers and try again. Brightness requires a compatible built-in panel.
 
 ## Moving or upgrading

@@ -139,9 +139,13 @@ pub(super) fn start(shared: &Shared) {
                 if requests.recv().is_err() { return; }
                 continue;
             };
-            let actions = [settings.left.action, settings.right.action];
-            let audio = actions.contains(&Action::Volume);
-            let panel = actions.contains(&Action::Brightness);
+            use crate::gesture::zones::{Binding, Media};
+            let z = settings.zones;
+            let actions = [settings.left.action, settings.right.action, z.lower_left, z.lower_right];
+            let strips = [z.top, z.bottom];
+            let audio = actions.contains(&Action::Volume) || strips.contains(&Binding::Level(Action::Volume))
+                || strips.contains(&Binding::Media(Media::Mute)) || z.corners;
+            let panel = actions.contains(&Action::Brightness) || strips.contains(&Binding::Level(Action::Brightness));
             if session != Some(sample.request) {
                 reader = Probe::default();
                 session = Some(sample.request);

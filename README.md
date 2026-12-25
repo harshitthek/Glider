@@ -51,10 +51,11 @@ Gliscor runs on **Windows 11 x64** with a Windows Precision Touchpad and WebView
 | If you want to… | Try this |
 | --- | --- |
 | Reach the volume control with your right hand | Choose **Swap actions**. Each edge keeps its own width, sensitivity and direction. |
-| Adjust a level in smaller steps | Select an edge and lower **Sensitivity**, or [calibrate it with three swipes](docs/calibration.md). |
+| Change a level by fewer points per swipe | Lower **Sensitivity** or [calibrate the edge](docs/calibration.md). Each step still changes the level by two percentage points. |
 | Avoid accidental changes while typing | Set **Pause after typing** in [Windows settings](docs/configuration.md). |
 | Keep the cursor still during a swipe | Enable **Hold pointer during swipes** on a [compatible device](docs/compatibility.md). |
-| Try horizontal strips, split sides and corners | Choose **Try zones** in Preview. [See the gesture map](docs/gestures.md). |
+| Split a side or assign a corner | Choose **Try zones** in Preview. [See the gesture map](docs/gestures.md). |
+| Skip tracks, mute or send a keyboard shortcut | Assign a [media control or shortcut](docs/gestures.md#media-and-shortcuts) to the top or bottom strip. Choose **Keep zones**, then **Apply changes**. |
 
 <p align="center">
   <a href="docs/calibration.md"><img src="docs/assets/screenshots/calibration.png" width="48%" alt="Three recorded swipes suggest a 9% left strip"></a>
@@ -63,7 +64,7 @@ Gliscor runs on **Windows 11 x64** with a Windows Precision Touchpad and WebView
 
 ## How it works
 
-Rust reads touchpad contacts and decides which edge owns each swipe. The React interface runs in Tauri. Preview uses simulated levels. Live sends adjustments to the default audio output or laptop panel. [Architecture](docs/architecture.md) · [Privacy and permissions](docs/privacy.md)
+Rust reads touchpad contacts and decides which strip owns each swipe. The React interface runs in Tauri. Preview simulates levels and displays commands. In Live, Windows applies the saved actions. [Architecture](docs/architecture.md) · [Privacy and permissions](docs/privacy.md)
 
 ## Contribute
 

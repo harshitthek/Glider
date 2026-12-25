@@ -45,7 +45,7 @@ window.__TAURI_INTERNALS__ = {invoke: async (cmd, args) => {
       const tuning = (state.preview || state.settings).right;
       // A subset of the native map. Deliberately use a nonstandard height
       // to catch a renderer that duplicates the recognizer's geometry.
-      state.zones = options && {options, active: null, corner: null, regions: [
+      state.zones = options && {options, active: null, corner: null, media: null, regions: [
         {strip:'right', segment:'upper', axis:'vertical', tuning,
          x:100-tuning.width, y:0, width:tuning.width, height:50},
         {strip:'right', segment:'lower', axis:'vertical', tuning:{...tuning, action:options.lower_right},
@@ -150,7 +150,7 @@ class DesktopUI(unittest.TestCase):
         self.assertEqual(self.page.evaluate("state.zones.options"), {
             "top": "off", "bottom": "off", "lower_left": "off", "lower_right": "off", "corners": False,
         })
-        corners = self.page.get_by_role("switch", name="Show corner taps and holds")
+        corners = self.page.get_by_role("switch", name="Corner play/pause and mute")
         expect(corners).to_be_disabled()
         expect(self.page.locator(".zone-overlap")).to_have_count(0)
         top = self.page.get_by_role("combobox", name="Top", exact=True)
@@ -178,13 +178,15 @@ class DesktopUI(unittest.TestCase):
         self.page.evaluate("""() => {
           state.zones.active = null;
           state.zones.corner = {side:'right', end:'top', kind:'tap'};
+          state.zones.media = {command:'play_pause', count:1};
         }""")
         expect(self.page.locator(".zone.active")).to_have_count(0)
         expect(self.page.locator(".zone-overlap.hit")).to_have_count(1)
-        expect(self.page.locator(".zone-readout b")).to_have_text("Top right")
-        expect(self.page.locator(".zone-readout span")).to_have_text("Tap")
-        self.page.evaluate("state.zones.corner.kind = 'hold'")
-        expect(self.page.locator(".zone-readout span")).to_have_text("Hold")
+        expect(self.page.locator(".zone-readout b")).to_have_text("Play / pause")
+        expect(self.page.locator(".zone-readout span")).to_have_text("Top right · Tap")
+        self.page.evaluate("state.zones.corner.kind = 'hold'; state.zones.media.command = 'mute'")
+        expect(self.page.locator(".zone-readout b")).to_have_text("Toggle mute")
+        expect(self.page.locator(".zone-readout span")).to_have_text("Top right · Hold")
         self.assertEqual(self.page.evaluate("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]"),
                          [640, 490])
         self.button("Done").click()
@@ -199,6 +201,75 @@ class DesktopUI(unittest.TestCase):
         expect(self.button("Live")).to_be_enabled()
         self.assertEqual(self.page.evaluate("[state.preview, writes]"), [None, []])
 
+    def test_media_preview_displays_direction_and_count_without_writes(self):
+        self.in_preview()
+        self.button("Try zones").click()
+        top = self.page.get_by_role("combobox", name="Top", exact=True)
+        bottom = self.page.get_by_role("combobox", name="Bottom", exact=True)
+        lower = self.page.get_by_role("combobox", name="Lower right", exact=True)
+        expect(lower.locator("option")).to_have_count(3)
+        top.select_option("tracks")
+        expect(self.button("Top · Tracks. Swipe left for previous, right for next. Edit top")).to_be_visible()
+        for action in ["mute", "play_pause"]:
+            bottom.select_option(action)
+            expect(bottom).to_be_enabled()
+            expect(bottom).to_have_value(action)
+        for command, count, label in [("next", 2, "Next track"), ("previous", 1, "Previous track")]:
+            self.page.evaluate("media => { state.zones.media = media }", {"command": command, "count": count})
+            expect(self.page.locator(".zone-readout b")).to_have_text(label)
+            expect(self.page.locator(".zone-readout span")).to_have_text("2 steps" if count == 2 else "1 step")
+            expect(self.page.get_by_label("Volume preview", exact=True)).to_have_text("40%")
+            expect(self.page.get_by_label("Brightness preview", exact=True)).to_have_text("70%")
+        self.button("Done").click()
+        expect(self.button("Try zones")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("[state.zones, state.muted, writes]"), [None, False, []])
+
+    def test_shortcut_cancel_preview_apply_reopen_and_clear(self):
+        self.in_preview()
+        self.button("Try zones").click()
+        top = self.page.get_by_role("combobox", name="Top", exact=True)
+        dialog = self.page.get_by_role("dialog", name="Top shortcut")
+        key = dialog.get_by_role("combobox", name="Key", exact=True)
+        preview = self.button("Preview shortcut")
+        top.select_option("shortcut")
+        expect(preview).to_be_disabled()
+        dialog.get_by_role("combobox", name="Modifier").select_option("alt")
+        key.select_option("115")
+        expect(preview).to_be_disabled()
+        expect(dialog).to_contain_text("Alt + F4 closes a window")
+        self.button("Cancel").click()
+        expect(top).to_have_value("off")
+        top.select_option("shortcut")
+        key.select_option("75")
+        dialog.get_by_role("checkbox", name="Shift").check()
+        expect(dialog.locator("output")).to_have_text("Ctrl + Shift + K")
+        preview.click()
+        expect(top).to_have_value("assigned")
+        chord = {"shortcut": {"ctrl": True, "alt": False, "shift": True, "key": 75}}
+        self.page.evaluate("command => { state.zones.media = { command, count: 1 } }", chord)
+        expect(self.page.locator(".zone-readout b")).to_have_text("Ctrl + Shift + K")
+        self.button("Keep zones").click()
+        expect(self.button("Apply changes")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("state.preview.zones.top"), chord)
+        self.assertEqual(self.page.evaluate("writes"), [])
+        self.button("Apply changes").click()
+        self.button("Try zones").click()
+        expect(top).to_have_value("assigned")
+        top.select_option("shortcut")
+        expect(dialog.locator("output")).to_have_text("Ctrl + Shift + K")
+        self.page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        expect(top).to_have_value("assigned")
+        top.select_option("shortcut")
+        self.button("Clear").click()
+        expect(top).to_have_value("off")
+        self.button("Keep zones").click()
+        self.button("Apply changes").click()
+        expect(self.button("Apply changes")).to_have_count(0)
+        self.assertEqual(self.page.evaluate("writes.map(([cmd]) => cmd)"), ["save_settings", "save_settings"])
+        self.assertEqual(self.page.evaluate("state.settings.zones.top"), "off")
+        self.assertFalse(self.page.evaluate("state.live"))
+
     def delay_zone_edits(self):
         self.page.evaluate("""() => {
           const bridge = window.__TAURI_INTERNALS__;
@@ -210,7 +281,10 @@ class DesktopUI(unittest.TestCase):
               closeEpochs.push(args.epoch);
               return invoke(cmd, args);
             }
-            return new Promise(resolve => { window.releaseEdit = () => resolve(invoke(cmd, args)); });
+            return new Promise((resolve, reject) => {
+              window.releaseEdit = () => resolve(invoke(cmd, args));
+              window.rejectEdit = () => reject('Could not preview this binding.');
+            });
           };
         }""")
 
@@ -220,7 +294,7 @@ class DesktopUI(unittest.TestCase):
         expect(self.button("Done")).to_be_enabled()
         self.delay_zone_edits()
         top = self.page.get_by_role("combobox", name="Top", exact=True)
-        corners = self.page.get_by_role("switch", name="Show corner taps and holds")
+        corners = self.page.get_by_role("switch", name="Corner play/pause and mute")
         for field, key in [(top, "ArrowDown"), (corners, "Space")]:
             field.press(key)
             expect(field).to_be_disabled()
@@ -244,6 +318,33 @@ class DesktopUI(unittest.TestCase):
         expect(self.button("Try zones")).to_be_enabled()
         self.assertEqual(self.page.evaluate("[closeEpochs, state.zones, state.preview.right.width, writes]"),
                          [[epoch + 1], None, 22, []])
+
+    def test_deferred_escape_preserves_failed_media_edit_message(self):
+        self.in_preview()
+        self.button("Try zones").click()
+        expect(self.button("Done")).to_be_enabled()
+        self.delay_zone_edits()
+        self.page.get_by_role("combobox", name="Top", exact=True).select_option("tracks")
+        expect(self.button("Done")).to_be_disabled()
+        self.page.keyboard.press("Escape")
+        self.page.evaluate("window.rejectEdit()")
+        expect(self.button("Try zones")).to_be_enabled()
+        expect(self.page.locator("footer .note")).to_contain_text("Could not preview this binding.")
+        self.assertEqual(self.page.evaluate("[closeEpochs.length, state.zones, writes]"), [1, None, []])
+
+    def test_click_away_during_media_edit_does_not_restore_field_focus(self):
+        self.in_preview()
+        self.button("Try zones").click()
+        expect(self.button("Done")).to_be_enabled()
+        self.delay_zone_edits()
+        top = self.page.get_by_role("combobox", name="Top", exact=True)
+        top.focus()
+        top.select_option("tracks")
+        expect(top).to_be_disabled()
+        self.page.locator("h1").click()
+        self.page.evaluate("window.releaseEdit()")
+        expect(top).to_be_enabled()
+        expect(top).not_to_be_focused()
 
     def test_forwarded_escape_from_open_zone_picker_leaves_guide_open(self):
         self.in_preview()

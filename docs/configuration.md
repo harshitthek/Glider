@@ -45,6 +45,6 @@ Open the sliders button beside **?**.
 
 ## Saved settings
 
-The file is `%APPDATA%\dev.harshitthek.glider\settings.json`. The original identifier keeps existing preferences working after the rename. The current development build reads the original flat file and versions 2 and 3. Shared tuning from older versions opens linked. Loading does not rewrite the file. Saving writes version 3.
+The file is `%APPDATA%\dev.harshitthek.glider\settings.json`. The original identifier keeps existing preferences working after the rename. The development build reads the original flat file and versions 2 through 4. Shared tuning from older versions opens linked. Loading leaves the file untouched. Saving writes version 3 for standard edges or version 4 when extra zones are enabled.
 
 Back up the file before testing older builds. If Gliscor cannot read it, follow [settings recovery](troubleshooting.md#saved-settings-unavailable).

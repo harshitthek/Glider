@@ -1,5 +1,6 @@
 //! Windows audio and built-in display brightness controls.
 mod audio;
+pub mod commands;
 mod monitor;
 pub mod probe;
 

@@ -26,4 +26,4 @@ In the example, the median travel is 42% of the pad height. At **Slowest**, each
 - **Second finger detected** means you need to lift all fingers and try one finger again.
 - Cancelling or switching windows clears the samples and preserves earlier draft edits. Changing touchpads starts a new set of samples.
 
-The reset arrow beside **Calibrate** restores the selected side’s default tuning and keeps its action. A reset or calibration separates linked edges.
+The reset arrow beside **Calibrate** restores the selected side’s default tuning and keeps its action. Resetting or calibrating separates linked edges only if the tuning changes. To separate them without changing the tuning, select **Linked**.

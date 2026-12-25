@@ -151,10 +151,12 @@ function App() {
     setError('')
   }
 
-  async function changeGuide(request: { side: Edge | null } | { options: Zones | null }, suggestion?: Settings) {
+  async function changeGuide(
+    request: { side: Edge | null } | { options: Zones | null }, suggestion?: Settings, keepError = false,
+  ) {
     if (!desktop || view.live || busy || syncing || resizing || needsPreview) return
     setBusy(true)
-    setError('')
+    if (!keepError) setError('')
     version.current++
     try {
       const epoch = view.preview_epoch
@@ -173,9 +175,9 @@ function App() {
       setOffline(false)
       if (next.preview_epoch !== epoch + 1) return
       if ('side' in request && request.side) select(request.side)
-      if (suggestion && session && !next.calibration && !next.zones && !next.live) {
+      if (suggestion && !next.calibration && !next.zones && !next.live) {
         update(suggestion)
-        setTrial({ side: session.side, both: !!trial && trial.side !== session.side })
+        if (session) setTrial({ side: session.side, both: !!trial && trial.side !== session.side })
       }
     } catch (err) {
       setError(String(err))
@@ -192,7 +194,7 @@ function App() {
 
   const retryPreview = previewError && !offline ? () => setPreviewError('') : undefined
   const problem = offline ? 'Cannot reach the desktop app.' : previewError || error || (view.recovery
-    ? 'Saved settings unavailable. Using Preview.' : view.error)
+    ? 'Saved settings unavailable. Using Preview.' : view.command_error || view.error)
   const status = !desktop ? 'Mouse demo' : offline ? 'Disconnected' : view.status
   const connected = desktop && !offline && view.status === 'Touchpad connected'
   const locked = busy || !ready || offline
@@ -201,7 +203,7 @@ function App() {
   const controls = { settings, update, locked: locked || !!resizing || inGuide, selected, select }
   const tip = !desktop ? 'Drag either strip to test it.' : view.live ?
     'Swipes adjust Windows, even when minimized.' : 'Slide a finger along either edge to try it.'
-  const hint = view.zones ? 'Preview only. Closing this guide or switching windows clears the extra zones.' :
+  const hint = view.zones ? 'Keep zones to preview your draft. Done or Esc discards these edits.' :
     session ? (settings.linked ? 'Changing this edge will unlink it. The other edge keeps its tuning.'
     : 'Calibration stays in Preview. Apply changes to save.') :
     pending ? (view.live ? 'Unsaved changes. Live uses saved settings.' :
@@ -230,7 +232,8 @@ function App() {
         disabled={inGuide} onClick={() => dialog.current?.showModal()}>?</button>
     </header>
     {view.zones ? <ZoneEditor zones={view.zones} view={view} locked={busy}
-      change={options => changeGuide({ options })} /> : <>
+      keep={() => changeGuide({ options: null }, { ...settings, zones: view.zones!.options })}
+      change={(options, deferred) => changeGuide({ options }, undefined, deferred)} /> : <>
     <div className="instrument">
       <Channel edge="left" view={view} {...controls} />
       <Surface view={view} demo={!desktop} change={setView} {...controls} locked={locked}
@@ -252,7 +255,7 @@ function App() {
       {retryPreview && <button className="text" disabled={locked} onClick={retryPreview}>Retry</button>}
       {desktop && !view.live && !inGuide && !trial && !view.recovery &&
         <button className="text try-zones" disabled={waiting}
-          onClick={() => changeGuide({ options: emptyZones })}>Try zones</button>}
+          onClick={() => changeGuide({ options: settings.zones ?? emptyZones })}>Try zones</button>}
       {inGuide ? null : view.recovery ? <button className="key apply" disabled={waiting}
         onClick={() => {
           setBeforeDialog(pending)
@@ -286,6 +289,7 @@ function App() {
       <p><b>Preview</b> lets you try gestures without changing Windows. Choose <b>Live</b> to read and adjust the default audio output and your laptop display. A dash means Windows hasn’t reported a level.</p>
       <p>Drag a boundary or select a side and use the arrow keys. Link copies the selected side’s tuning to both edges. Swap actions leaves the tuning in place.</p>
       {desktop && <p>In Preview, pick an edge and choose Calibrate. Try three swipes and set how many points each should change. Switching windows stops collection. Apply changes to save.</p>}
+      {desktop && <p>Choose <b>Try zones</b> in Preview to assign media controls or a shortcut. Swipe 16% of the pad width for one track. Choose <b>Keep zones</b>, then <b>Apply changes</b>. In Live, shortcuts go to the active app and playback controls go to the current Windows media session.</p>}
       <p>Minimize Gliscor to keep it running. Switch back to Preview from the tray, or close the window to quit. Windows settings can restore the previous mode at startup.</p>
       <details><summary>Open source notices</summary><pre>{notices}</pre></details>
     </dialog>

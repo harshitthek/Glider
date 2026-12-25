@@ -10,17 +10,7 @@ The version in the development manifests identifies a build. It does not tell yo
 | Gliscor on `main`, phases 1–3 | Consistent steps, interrupted gesture recovery, tray controls and Windows preferences |
 | Phases [4](https://github.com/harshitthek/Gliscor/pull/5) and [5](https://github.com/harshitthek/Gliscor/pull/6) | Independent edges, linking and guided calibration |
 | [Phase 6](https://github.com/harshitthek/Gliscor/pull/7) | Top and bottom strips, split sides and corners in Preview |
-
-## Media and shortcuts
-
-[Phase 7, PR #8](https://github.com/harshitthek/Gliscor/pull/8) proposes saved zones, track changes, play/pause, mute, seeking and keyboard shortcuts. The example below shows the proposed UI with simulated contacts. The second step is a second track request. The player receives no commands in Preview.
-
-<details>
-<summary>Watch the two-step track preview from PR #8</summary>
-
-![An example rightward swipe along the top strip counts two next-track steps](assets/demos/media.gif)
-
-</details>
+| [Phase 7](https://github.com/harshitthek/Gliscor/pull/8) | Saved zones, [media controls and keyboard shortcuts](gestures.md#media-and-shortcuts) |
 
 ## Next priorities
 

@@ -11,6 +11,10 @@ flowchart TD
     Runtime --> Queue["Live adjustment queue"]
     Queue --> Audio["Default audio endpoint"]
     Queue --> Panel["Built-in panel via WMI"]
+    Runtime --> Commands["Live command queue"]
+    Commands --> Media["Windows media session"]
+    Commands --> Audio
+    Commands --> Keys["Keyboard shortcut"]
     Reader["Isolated level reader"] --> Runtime
     Runtime --> UI["Tauri snapshot → React"]
     Runtime --> Meter["Windows level meter"]
@@ -24,6 +28,12 @@ flowchart TD
 3. The recognizer rounds travel in millionths of the pad dimension. It subtracts the previously emitted whole steps from the new total. At Normal speed a half-height swipe gives 15 whole steps of two points each, regardless of how many reports delivered the movement.
 4. [Runtime](../src-tauri/src/runtime.rs) applies Preview deltas to its in-memory meters. In Live, [delivery](../src-tauri/src/runtime/delivery.rs) combines adjustments within a swipe and preserves reversals near 0 and 100. A worker reads the starting level and rechecks the ticket before writing.
 5. [Windows output](../src-tauri/src/output.rs) adjusts the default audio endpoint or the built-in panel. [The level monitor](../src-tauri/src/runtime/levels.rs) rejects readings superseded by a newer request or write. [React](../frontend/main.tsx) receives the latest snapshot.
+
+## Media and shortcuts
+
+The [command worker](../src-tauri/src/runtime/commands.rs) handles discrete actions separately from level adjustments. It preserves the order of up to 16 pending commands. Each expires after 500 ms, including time already spent in the Windows message queue.
+
+The [Windows output code](../src-tauri/src/output/commands.rs) checks the media session before playback requests. The input thread counts foreground changes, so leaving and returning to the same window can invalidate a queued shortcut. The worker checks the window again just before sending keys. Windows can still change focus between that check and delivery.
 
 ## Interruptions
 
