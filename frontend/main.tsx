@@ -3,18 +3,43 @@ import { createRoot } from 'react-dom/client'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { CircleAlert, RotateCcw, Settings2, X } from 'lucide-react'
 import { Preferences } from './preferences'
-import { defaults, initial, sameSettings, type Settings, type Snapshot } from './model'
+import { defaults, emptyZones, initial, sameSettings, type Edge, type Settings, type Snapshot, type Zones } from './model'
+import { ZoneEditor } from './zones'
 import { Surface } from './surface'
 import { Channel, Controls } from './controls'
+import { Guide, Trial } from './calibration'
 import emblem from './mark.svg'
 import notices from '../THIRD-PARTY-NOTICES.txt?raw'
 import './style.css'
 
 const desktop = isTauri()
+const previewTimeout = 4000
+
+async function previewReply<T>(request: Promise<T>) {
+  let timer = 0
+  const timeout = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => reject(new Error('Preview timed out. Try again.')), previewTimeout)
+  })
+  try {
+    return await Promise.race([request, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 function App() {
   const [view, setView] = useState<Snapshot>(initial)
-  const [pending, setPending] = useState<Settings | null>(null)
+  const [pending, replacePending] = useState<Settings | null>(null)
+  const draftRevision = useRef(0)
+  function setPending(value: Settings | null) {
+    draftRevision.current++
+    replacePending(value)
+  }
+  const [selected, select] = useState<Edge>('left')
+  const [trial, setTrial] = useState<{ side: Edge; both: boolean } | null>(null)
+  const [resizing, resize] = useState<Edge | null>(null)
+  const [syncing, setSyncing] = useState(false)
+  const [previewError, setPreviewError] = useState('')
   const [ready, setReady] = useState(!desktop)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -23,6 +48,24 @@ function App() {
   const preferences = useRef<HTMLDialogElement>(null)
   const [beforeDialog, setBeforeDialog] = useState<Settings | null>(null)
   const version = useRef(0)
+  const [pollCycle, setPollCycle] = useState(0)
+  const issuedRead = useRef(0)
+  const displayedRead = useRef({ sequence: 0, data: initial })
+
+  async function readSnapshot() {
+    const sequence = ++issuedRead.current
+    return { sequence, data: await invoke<Snapshot>('snapshot') }
+  }
+
+  // The post-acknowledgement read can itself arrive after a poll has seen
+  // a tray pause. Never replace that newer view with an older read.
+  function displaySnapshot(result: { sequence: number; data: Snapshot }) {
+    if (result.sequence > displayedRead.current.sequence) {
+      displayedRead.current = result
+      setView(result.data)
+    }
+    return displayedRead.current.data
+  }
 
   useEffect(() => {
     if (!desktop) return
@@ -32,25 +75,51 @@ function App() {
       const ticket = version.current
       try {
         if (document.visibilityState !== 'hidden') {
-          const data = await invoke<Snapshot>('snapshot')
+          const result = await readSnapshot()
           if (!closed && version.current === ticket) {
-            setView(data)
+            displaySnapshot(result)
             setReady(true)
             setOffline(false)
           }
         }
       } catch {
-        if (!closed) setOffline(true)
+        if (!closed && version.current === ticket) setOffline(true)
       } finally {
         if (!closed) timer = window.setTimeout(poll, document.hidden ? 500 : 40)
       }
     }
     void poll()
     return () => { closed = true; clearTimeout(timer) }
-  }, [])
+  }, [pollCycle])
+
+  // Read the current state after an acknowledgement. The tray can pause
+  // Gliscor while a Preview reply is on its way back to the window.
+  const session = view.calibration
+  const inGuide = !!session || !!view.zones
+  const needsPreview = !view.live && !inGuide && (pending && view.preview
+    ? !sameSettings(pending, view.preview) : pending !== view.preview)
+  useEffect(() => {
+    if (!needsPreview) {
+      if (previewError) setPreviewError('')
+      return
+    }
+    if (!desktop || !ready || offline || busy || syncing || previewError) return
+    const revision = draftRevision.current
+    setSyncing(true)
+    version.current++
+    previewReply(invoke('preview_settings', { settings: pending }).then(readSnapshot))
+      .then(displaySnapshot)
+      .catch(() => {
+        if (revision === draftRevision.current) setPreviewError('Preview couldn’t update. Retry to test these settings.')
+      })
+      .finally(() => {
+        version.current++
+        setSyncing(false)
+      })
+  }, [ready, offline, busy, syncing, needsPreview, pending, previewError])
 
   async function commit(save: boolean, recover = false) {
-    if (!desktop || !ready || busy) return
+    if (!desktop || !ready || busy || syncing || resizing || needsPreview || inGuide) return
     setBusy(true)
     setError('')
     version.current++
@@ -58,33 +127,85 @@ function App() {
       const next = save
         ? await invoke<Snapshot>('save_settings', { settings: pending ?? view.settings, recover })
         : await invoke<Snapshot>('set_live', { live: !view.live })
-      version.current++
+      setOffline(false)
       setView(next)
+      setTrial(null)
       if (save) setPending(null)
       preferences.current?.close()
     } catch (err) {
       setError(String(err))
+      // A pause can take effect even when saving the startup mode fails.
+      // Read the actual mode without waiting on a pre-pause snapshot.
+      setPollCycle(cycle => cycle + 1)
     } finally {
+      version.current++
       setBusy(false)
     }
   }
 
   function update(settings: Settings) {
-    if (!desktop) setView({ ...view, settings })
+    setTrial(null)
+    if (!desktop) setView({ ...view, settings, touches: [], edge: null })
     else setPending(sameSettings(view.settings, settings) ? null : settings)
+    setPreviewError('')
     setError('')
   }
-  const problem = offline ? 'Cannot reach the desktop app.' : error || (view.recovery
+
+  async function changeGuide(request: { side: Edge | null } | { options: Zones | null }, suggestion?: Settings) {
+    if (!desktop || view.live || busy || syncing || resizing || needsPreview) return
+    setBusy(true)
+    setError('')
+    version.current++
+    try {
+      const epoch = view.preview_epoch
+      const deadline = Date.now() + previewTimeout
+      const command = 'side' in request ? 'calibrate' : 'preview_zones'
+      const reply = invoke<Snapshot>(command, { ...request, epoch, deadline })
+      const result = await previewReply(reply.then(receipt => {
+        if (!suggestion) return readSnapshot()
+        // Try closes the native session. Adopt its receipt without requiring a
+        // second read, while honoring a newer session already seen by polling.
+        const shown = displayedRead.current
+        return shown.data.preview_epoch >= receipt.preview_epoch
+          ? shown : { sequence: ++issuedRead.current, data: receipt }
+      }))
+      const next = displaySnapshot(result)
+      setOffline(false)
+      if (next.preview_epoch !== epoch + 1) return
+      if ('side' in request && request.side) select(request.side)
+      if (suggestion && session && !next.calibration && !next.zones && !next.live) {
+        update(suggestion)
+        setTrial({ side: session.side, both: !!trial && trial.side !== session.side })
+      }
+    } catch (err) {
+      setError(String(err))
+      setPollCycle(cycle => cycle + 1)
+    } finally {
+      version.current++
+      setBusy(false)
+    }
+  }
+
+  function calibrate(side: Edge | null, suggestion?: Settings) {
+    return changeGuide({ side }, suggestion)
+  }
+
+  const retryPreview = previewError && !offline ? () => setPreviewError('') : undefined
+  const problem = offline ? 'Cannot reach the desktop app.' : previewError || error || (view.recovery
     ? 'Saved settings unavailable. Using Preview.' : view.error)
   const status = !desktop ? 'Mouse demo' : offline ? 'Disconnected' : view.status
   const connected = desktop && !offline && view.status === 'Touchpad connected'
   const locked = busy || !ready || offline
+  const waiting = locked || !!resizing || syncing || needsPreview || inGuide
   const settings = pending ?? view.settings
-  const controls = { settings, update, locked }
+  const controls = { settings, update, locked: locked || !!resizing || inGuide, selected, select }
   const tip = !desktop ? 'Drag either strip to test it.' : view.live ?
     'Swipes adjust Windows, even when minimized.' : 'Slide a finger along either edge to try it.'
-  const hint = pending ? (view.live ? 'Live controls still use your saved settings.' :
-    'Apply changes to try the new settings.') : tip
+  const hint = view.zones ? 'Preview only. Closing this guide or switching windows clears the extra zones.' :
+    session ? (settings.linked ? 'Changing this edge will unlink it. The other edge keeps its tuning.'
+    : 'Calibration stays in Preview. Apply changes to save.') :
+    pending ? (view.live ? 'Unsaved changes. Live uses saved settings.' :
+    syncing || needsPreview ? 'Updating Preview…' : 'Previewing unsaved changes.') : tip
 
   return <main>
     <header>
@@ -94,48 +215,64 @@ function App() {
       <span className={'status' + (connected ? ' connected' : '')}><i />{status}</span>
       {desktop && <div className="mode" role="group" aria-label="System controls">
         <button aria-pressed={!view.live} title="Preview gestures without changing Windows"
-          disabled={locked} onClick={() => view.live && commit(false)}>Preview</button>
+          disabled={waiting} onClick={() => view.live && commit(false)}>Preview</button>
         <button aria-pressed={view.live} title="Use gestures to control Windows"
-          disabled={locked || view.recovery || (!!pending && !view.live)}
+          disabled={waiting || view.recovery || (!!pending && !view.live)}
           onClick={() => !view.live && commit(false)}>Live</button>
       </div>}
-      {desktop && <button className="help" aria-label="Windows settings" disabled={locked}
+      {desktop && <button className="help" aria-label="Windows settings" disabled={waiting}
         onClick={() => {
           setBeforeDialog(pending)
           setError('')
           preferences.current?.showModal()
         }}><Settings2 aria-hidden size={17} /></button>}
       <button className="help" aria-label="About Gliscor" title="How to use Gliscor"
-        onClick={() => dialog.current?.showModal()}>?</button>
+        disabled={inGuide} onClick={() => dialog.current?.showModal()}>?</button>
     </header>
+    {view.zones ? <ZoneEditor zones={view.zones} view={view} locked={busy}
+      change={options => changeGuide({ options })} /> : <>
     <div className="instrument">
       <Channel edge="left" view={view} {...controls} />
-      <Surface view={pending ? { ...view, settings } : view} demo={!desktop} change={setView} />
+      <Surface view={view} demo={!desktop} change={setView} {...controls} locked={locked}
+        resizing={resizing} resize={resize} />
       <Channel edge="right" view={view} {...controls} />
     </div>
-    <Controls {...controls} />
+    {session ? <Guide session={session} settings={settings} start={calibrate} locked={busy}
+      finish={suggestion => calibrate(null, suggestion)} /> :
+      trial && !view.live ? <Trial {...trial} saved={view.settings} settings={settings} start={calibrate} locked={waiting}
+        feedback={view.feedback} done={() => setTrial(null)} /> :
+      <Controls {...controls} waiting={waiting} calibrate={desktop && !view.live
+        ? () => calibrate(selected) : undefined} />}
+    </>}
     <footer>
       <div className={'note' + (problem ? ' error' : '')} role="status">
         {problem && <CircleAlert size={16} />}
         <span>{problem || hint}</span>
       </div>
-      {view.recovery ? <button className="key apply" disabled={locked}
+      {retryPreview && <button className="text" disabled={locked} onClick={retryPreview}>Retry</button>}
+      {desktop && !view.live && !inGuide && !trial && !view.recovery &&
+        <button className="text try-zones" disabled={waiting}
+          onClick={() => changeGuide({ options: emptyZones })}>Try zones</button>}
+      {inGuide ? null : view.recovery ? <button className="key apply" disabled={waiting}
         onClick={() => {
           setBeforeDialog(pending)
           preferences.current?.showModal()
         }}>Recover settings</button> :
       pending ? <div className="buttons">
-        <button className="text" disabled={busy} onClick={() => { setPending(null); setError('') }}>Discard</button>
-        <button className="key apply" disabled={locked} onClick={() => commit(true)}>Apply changes</button>
-      </div> : <button className="text" disabled={locked} onClick={() => update(defaults)}>
+        <button className="text" disabled={busy || !!resizing}
+          onClick={() => { setTrial(null); setPending(null); setError(''); setPreviewError('') }}>Discard</button>
+        <button className="key apply" disabled={waiting} onClick={() => commit(true)}>Apply changes</button>
+      </div> : <button className="text" disabled={waiting} onClick={() => update(defaults)}>
         <RotateCcw size={14} />Restore defaults
       </button>}
     </footer>
     {desktop && <Preferences dialog={preferences} {...controls} view={view} saving={busy}
-      error={offline ? 'Cannot reach the desktop app.' : error}
+      canApply={!waiting} retryPreview={retryPreview}
+      error={offline ? 'Cannot reach the desktop app.' : previewError || error}
       changed={!!pending} save={() => commit(true, view.recovery)}
       cancel={() => {
         setPending(beforeDialog)
+        setPreviewError('')
         setError('')
         preferences.current?.close()
       }} />}
@@ -147,6 +284,8 @@ function App() {
       </div>
       <p>Start with one finger inside an edge and slide up or down. A click or a second finger cancels the swipe until you lift. The pointer can still move.</p>
       <p><b>Preview</b> lets you try gestures without changing Windows. Choose <b>Live</b> to read and adjust the default audio output and your laptop display. A dash means Windows hasn’t reported a level.</p>
+      <p>Drag a boundary or select a side and use the arrow keys. Link copies the selected side’s tuning to both edges. Swap actions leaves the tuning in place.</p>
+      {desktop && <p>In Preview, pick an edge and choose Calibrate. Try three swipes and set how many points each should change. Switching windows stops collection. Apply changes to save.</p>}
       <p>Minimize Gliscor to keep it running. Switch back to Preview from the tray, or close the window to quit. Windows settings can restore the previous mode at startup.</p>
       <details><summary>Open source notices</summary><pre>{notices}</pre></details>
     </dialog>

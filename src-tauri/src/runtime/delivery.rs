@@ -150,3 +150,48 @@ impl Delivery {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_queue_rejects_only_the_extra_swipe_then_recovers_in_order() {
+        let mut queue = Delivery::default();
+        let now = Instant::now();
+        for delta in 1..=MAX_SWIPES as i32 {
+            assert!(queue.push(Action::Volume, delta, now));
+            queue.end(false);
+        }
+        assert!(!queue.push(Action::Brightness, 5, now));
+        assert!(!queue.busy(Action::Brightness));
+        for delta in 1..=MAX_SWIPES as i32 {
+            let ticket = queue.next(now).unwrap();
+            assert_eq!(ticket.action, Action::Volume);
+            assert_eq!(queue.target(ticket, 0, now), Some(delta));
+            assert!(queue.finish(ticket, true));
+        }
+        assert!(queue.next(now).is_none());
+        assert!(queue.push(Action::Brightness, -4, now));
+        let ticket = queue.next(now).unwrap();
+        assert_eq!(queue.target(ticket, 10, now), Some(6));
+    }
+
+    #[test]
+    fn a_burst_while_the_worker_is_blocked_preserves_every_reversal() {
+        let now = Instant::now();
+        for start in [0, 50, 100] {
+            let mut queue = Delivery::default();
+            let mut expected = start;
+            for delta in [2, 8, -4, -20, 6].into_iter().cycle().take(4096) {
+                assert!(queue.push(Action::Volume, delta, now));
+                expected = (expected + delta).clamp(0, 100);
+            }
+            queue.end(false);
+            let ticket = queue.next(now).unwrap();
+            assert_eq!(queue.target(ticket, start, now), Some(expected));
+            assert!(queue.finish(ticket, true));
+            assert!(queue.next(now).is_none());
+        }
+    }
+}

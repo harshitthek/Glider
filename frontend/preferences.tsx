@@ -9,13 +9,17 @@ type Props = {
   update: (s: Settings) => void
   locked: boolean
   saving: boolean
+  canApply: boolean
+  retryPreview?: () => void
   changed: boolean
   error: string
   save: () => void
   cancel: () => void
 }
 
-export function Preferences({ dialog, settings, view, update, locked, saving, changed, error, save, cancel }: Props) {
+export function Preferences({
+  dialog, settings, view, update, locked, saving, canApply, retryPreview, changed, error, save, cancel,
+}: Props) {
   function toggle(key: 'startup' | 'remember_live' | 'indicator' | 'hold', title: string, note: string) {
     const unavailable = key === 'hold' && !view.hold_available && !settings.hold
     return <label className="preference direction">
@@ -54,7 +58,8 @@ export function Preferences({ dialog, settings, view, update, locked, saving, ch
     {error && <p role="alert">{error}</p>}
     <div className="buttons">
       <button className="text" disabled={saving} onClick={cancel}>Cancel</button>
-      <button className="key apply" disabled={locked || (!view.recovery && !changed)} onClick={save}>
+      {retryPreview && <button className="text" disabled={locked} onClick={retryPreview}>Retry</button>}
+      <button className="key apply" disabled={!canApply || (!view.recovery && !changed)} onClick={save}>
         {view.recovery ? 'Back up and replace' : 'Apply changes'}
       </button>
     </div>

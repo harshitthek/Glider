@@ -27,6 +27,12 @@ impl Indicator {
         Self { action, result, pending: false }
     }
 
+    pub fn resolve_brightness(&mut self, level: Option<i32>) {
+        if self.action == Action::Brightness && self.pending {
+            *self = Self::confirmed(Action::Brightness, level.map(|value| (value, false)));
+        }
+    }
+
     fn label(self) -> String {
         let name = if self.action == Action::Brightness { "Brightness" } else { "Volume" };
         let Some((value, muted)) = self.result else { return format!("{name} unavailable") };

@@ -214,7 +214,7 @@ fn packet(msg: &MSG, device: &mut Option<Device>, state: &Shared, wake: &SyncSen
     for report in hid[8..].chunks_exact_mut(length).take(count) {
         let frame = pad.read(report)?;
         if frame.is_none() && pad.batch.remaining == 0 { continue; }
-        if state.lock().unwrap().receive_report(frame, epoch, msg.time, Instant::now()) {
+        if state.lock().unwrap().receive_touchpad(pad.handle.0 as usize, frame, epoch, msg.time, Instant::now()) {
             let _ = wake.try_send(());
         }
     }
@@ -343,8 +343,8 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
                 let (settings, live, indicator) = {
                     let mut runtime = state.lock().unwrap();
                     let now = Instant::now();
-                    runtime.poll(now);
-                    (runtime.view.settings, runtime.view.live, runtime.indicator(now))
+                    runtime.input_tick(now, msg.time);
+                    (runtime.gesture_settings(), runtime.view.live, runtime.indicator(now))
                 };
                 if let Some(hud) = &mut hud { hud.update(indicator); }
                 let need_keys = !Signals::paused(epoch) && (settings.typing_ms > 0 || (live && settings.hold));

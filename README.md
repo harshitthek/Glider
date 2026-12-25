@@ -15,7 +15,35 @@ Quit Glider before opening Gliscor. The two names share the same settings folder
 
 ## Customize
 
-Choose Volume, Brightness or Disabled on each edge. Change the shared width (6–22% per side), sensitivity or direction, then select **Apply changes**. Gliscor keeps settings in `%APPDATA%\dev.harshitthek.glider\settings.json`. Existing v0.1 settings load in Preview. If the file is unreadable or newer than this version, Gliscor stays in Preview and offers to back it up before replacement.
+Choose Volume, Brightness or Disabled for each edge. Select **Left** or **Right** to adjust that side’s width (6–22%), sensitivity and direction. Drag a boundary on the pad or focus it with Tab and use the arrow keys. Home and End set the narrowest and widest strips. Esc cancels a drag.
+
+**Link from left** copies the left edge’s tuning to the right. Select the right side to copy in the opposite direction. While linked, either side changes both. Select **Linked** to adjust the sides separately. **Swap actions** leaves the widths, speeds and directions in place.
+
+**Preview** lets you try unsaved edits. **Live** keeps using the applied settings, shown by the meters and shaded strips. A handle shows the proposed width. Choose **Apply changes** to save or **Discard** to return to the applied settings before switching from Preview to Live.
+
+Gliscor keeps settings in `%APPDATA%\dev.harshitthek.glider\settings.json`. Existing v0.1 and v0.2 settings open with tuning linked. Loading leaves the file untouched. The next save writes version 3, which older builds cannot read. Keep a copy of the old file if you plan to switch back. An unreadable or newer file starts Gliscor in Preview with an option to back up the file before replacing it.
+
+### Calibrate an edge
+
+In the Windows app, switch to **Preview**, select an edge with an action and choose **Calibrate**. Swipe up or down with one finger in the orange strip, then lift. Repeat until you see three numbered starting points. If a swipe is too short or a second finger touches the pad, the guide explains how to retry.
+
+Enter the change you want per swipe, from 1 to 50 points. Gliscor fits the strip to your three starting positions and picks the closest of five speeds for the median distance. For example, a swipe across 40% of the pad height changes the level by 12 points at the slowest speed, even if you request 10.
+
+Choose **Try in Preview** to check both directions. Try scrolling with two fingers and starting in the center. You can calibrate the other edge or skip it. **Apply changes** saves the draft. The reset arrow next to **Calibrate** restores the selected edge’s default tuning and keeps its action. Changing one side through calibration or reset unlinks the edges.
+
+The guide keeps samples in memory. Trying the suggestion, canceling or switching windows clears them. Canceling keeps any edits you made before starting the guide.
+
+### Try extra zones in Preview
+
+In the Windows app, choose **Preview** and **Try zones**. Select the top or bottom strip on the map and assign **Volume** or **Brightness**. Swipe right to raise the preview level. Each horizontal strip covers 12% of the pad’s height.
+
+Select **Lower left** or **Lower right** to split a side. The lower half starts at the midpoint and uses that side’s width, speed and direction. Crossing the midpoint keeps the starting action. The selected strip lights up in orange.
+
+Striped corners show where two enabled strips overlap. Swipe along one of them. An even diagonal leaves both meters alone. **Show corner taps and holds** labels a tap on lift within 220 ms or a steady hold after 500 ms. A physical click cancels recognition.
+
+All extra zones start off. They change only the preview meters. Choose **Done**, press **Esc** or switch windows to clear the extra zones and keep your earlier edge edits.
+
+## Touchpad and level feedback
 
 The touchpad reader runs in the background while the app is open. It processes contact positions in memory. A swipe starting in the middle stays a pointer gesture. A click, a rejected touch, or an additional finger cancels the gesture until all fingers lift. If the session locks, the computer sleeps, a device changes or touch reports stop for 250 ms, lift all fingers before trying again. A device call Windows has already accepted may still finish.
 
@@ -23,7 +51,7 @@ Preview meters start at 50%. Live reads the assigned levels on entry, when you r
 
 Live can run a second copy of `Gliscor.exe` in the background to read levels. This copy never changes a level or opens a window. Gliscor replaces it if a request takes longer than four seconds. It listens for external brightness changes and checks every two seconds if the panel has no event subscription.
 
-During a Live swipe, a translucent meter shows the requested percentage in lavender and the reported level in white. Windows high-contrast mode uses an opaque background and system colors. A crossed-out speaker means the output is muted. Gliscor leaves mute alone and follows the default audio output. Brightness needs a WMI-compatible built-in panel. External monitors are unsupported.
+During a Live swipe, a translucent charcoal meter shows the requested percentage in light gray and the reported level in white. Windows high-contrast mode uses an opaque background and system colors. A crossed-out speaker means the output is muted. Gliscor leaves mute alone and follows the default audio output. Brightness needs a WMI-compatible built-in panel. External monitors are unsupported.
 
 ## Windows settings
 
@@ -45,6 +73,8 @@ npm test
 npm run build
 npm run dev
 ```
+
+After `npm run build`, run `python -B tests-web/desktop_ui.py` on a machine with Python Playwright and Microsoft Edge. The Windows workflow runs the same suite against the production bundle in headless Edge. The tests simulate Tauri replies and exercise the controls without changing Windows settings.
 
 Pull requests and pushes to main run workflow lint, version checks, frontend tests and a production web build before the Windows job. Windows builds from the committed Cargo lockfile, runs Clippy and executes the Rust tests. Pushes to main and manual runs also check the executable version and upload the portable ZIP.
 
