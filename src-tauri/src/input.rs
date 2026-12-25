@@ -202,7 +202,7 @@ fn packet(msg: &MSG, device: &mut Option<Device>, state: &Shared, wake: &SyncSen
         if device.is_some() {
             state.lock().unwrap().receive(Err("Touchpad changed"), Instant::now());
         }
-        state.lock().unwrap().view.hold_available = false;
+        state.lock().unwrap().pointer_state(false, false);
         *device = Device::open(header.hDevice);
     }
     let pad = device.as_mut()?;
@@ -217,7 +217,7 @@ fn packet(msg: &MSG, device: &mut Option<Device>, state: &Shared, wake: &SyncSen
         let mut runtime = state.lock().unwrap();
         let tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } as u32;
         runtime.input_context(tick.wrapping_sub(msg.time));
-        if runtime.receive_touchpad(pad.handle.0 as usize, frame, epoch, msg.time, Instant::now()) {
+        if runtime.receive_touchpad(pad.handle.0 as usize, frame, epoch, msg.time, tick, Instant::now()) {
             let _ = wake.try_send(());
         }
     }
@@ -313,6 +313,7 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
         let _focus_watch = crate::output::commands::FocusWatch::install();
         let mut hud = hud::Hud::new().ok();
         let mut hook = None;
+        let mut hold_requested = false;
         let mut keys = false;
         let mut checked = None;
         let mut isolated = false;
@@ -335,25 +336,36 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
                 epoch = current;
                 device = None;
                 checked = None;
+                isolated = false;
                 hook = None;
-                state.lock().unwrap().view.hold_available = false;
+                state.lock().unwrap().pointer_state(false, false);
             }
+            let mut refresh = msg.message == WM_TIMER;
             if msg.message == WM_INPUT && !Signals::paused(epoch) && signals.fresh(msg.time) {
                 if packet(&msg, &mut device, &state, &wake, epoch).is_none() {
                     device = None;
                     state.lock().unwrap().receive(Err("Unreadable touchpad report"), Instant::now());
                 }
-            } else if msg.message == WM_TIMER {
+                // The first contact after enabling Live can beat the next timer.
+                // Install on that report, but keep failed retries on the timer.
+                let runtime = state.lock().unwrap();
+                refresh = device.as_ref().map(|d| d.handle) != checked
+                    || (runtime.view.live && runtime.view.settings.needs_pointer_hook()) != hold_requested;
+            }
+            if refresh {
                 let (settings, live, indicator) = {
                     let mut runtime = state.lock().unwrap();
                     let now = Instant::now();
-                    runtime.input_context(0);
-                    runtime.input_tick(now, msg.time);
+                    if msg.message == WM_TIMER {
+                        runtime.input_context(0);
+                        runtime.input_tick(now, msg.time);
+                    }
                     (runtime.gesture_settings(), runtime.view.live, runtime.indicator(now))
                 };
                 if let Some(hud) = &mut hud { hud.update(indicator); }
+                hold_requested = live && settings.needs_pointer_hook();
                 let need_keys = !Signals::paused(epoch) &&
-                    (settings.typing_ms > 0 || (live && (settings.hold || !settings.zones.is_empty())));
+                    (settings.typing_ms > 0 || hold_requested || (live && !settings.zones.is_empty()));
                 if need_keys != keys {
                     if keyboard(hwnd, need_keys).is_ok() {
                         keys = need_keys;
@@ -366,17 +378,18 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
                     checked = handle;
                     isolated = handle.is_some_and(pointer::isolated);
                 }
-                let want_hook = live && settings.hold && isolated && keys && handle.is_some();
+                let want_hook = hold_requested && isolated && keys && handle.is_some();
                 if !want_hook {
                     hook = None;
                 } else if hook.is_none() {
                     hook = pointer::Hook::install(instance);
                 }
-                state.lock().unwrap().view.hold_available = isolated && handle.is_some()
-                    && (!live || !settings.hold || hook.is_some());
+                let available = isolated && handle.is_some() && (!hold_requested || hook.is_some());
+                state.lock().unwrap().pointer_state(available, hook.is_some());
             }
             DispatchMessageW(&msg);
         }
+        state.lock().unwrap().pointer_state(false, false);
         drop(hook);
         if keys { let _ = keyboard(hwnd, false); }
     }
