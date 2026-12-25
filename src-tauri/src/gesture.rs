@@ -1,7 +1,7 @@
 pub mod zones;
 
 use serde::{Deserialize, Serialize};
-use zones::{Axis, Corner, Region, Segment, ZonePreview};
+use zones::{Axis, Binding, Corner, CornerKind, Region, Segment, ZonePreview, Zones};
 
 const TAP_MAX_MS: u32 = 220;
 const HOLD_MS: u32 = 500;
@@ -18,8 +18,8 @@ pub enum Action {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EdgeSettings {
-    pub action: Action,
+pub struct EdgeSettings<A = Action> {
+    pub action: A,
     pub width: u8,
     pub sensitivity: u8,
     pub reverse: bool,
@@ -38,6 +38,8 @@ impl EdgeSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "Zones::is_empty")]
+    pub zones: Zones,
     pub left: EdgeSettings,
     pub right: EdgeSettings,
     pub linked: bool,
@@ -52,7 +54,7 @@ impl Default for Settings {
     fn default() -> Self {
         let left = EdgeSettings { action: Action::Volume, width: 12, sensitivity: 3, reverse: false };
         Self {
-            left, right: EdgeSettings { action: Action::Brightness, ..left }, linked: false,
+            left, right: EdgeSettings { action: Action::Brightness, ..left }, linked: false, zones: Zones::default(),
             startup: false, remember_live: false, indicator: true, typing_ms: 0, hold: false,
         }
     }
@@ -63,7 +65,7 @@ impl Settings {
         let same_tuning = self.left.width == self.right.width
             && self.left.sensitivity == self.right.sensitivity
             && self.left.reverse == self.right.reverse;
-        self.left.valid() && self.right.valid() && self.typing_ms <= 1500
+        self.left.valid() && self.right.valid() && self.zones.valid() && self.typing_ms <= 1500
             && (!self.linked || same_tuning)
     }
 
@@ -154,11 +156,18 @@ impl Gesture {
         self.step(frame, settings, None, 0)
     }
 
-    pub fn preview_zones(&mut self, frame: &Frame, settings: Settings, zones: &mut ZonePreview, timestamp: u32)
+    pub fn advance_zones(&mut self, frame: &Frame, settings: Settings, zones: &mut ZonePreview, timestamp: u32)
         -> Option<(Action, i32)>
     {
+        zones.pending = None;
         if matches!(self, Self::Idle) && !frame.touches.is_empty() { zones.clear(); }
+        // A hold can light up at 500 ms. Wait for clean lift before committing
+        // a corner action so a physical click during the hold still cancels it.
+        let lifting = frame.touches.is_empty() && matches!(self, Self::Choosing { .. } | Self::Held { .. });
         let change = self.step(frame, settings, Some(&mut *zones), timestamp);
+        if lifting && matches!(self, Self::Idle) && zones.corner.is_some() {
+            zones.pending = zones.media;
+        }
         zones.active = match self {
             Self::Tracking { region, .. } => zones.regions.iter().position(|r| *r == *region),
             _ => None,
@@ -179,7 +188,7 @@ impl Gesture {
         };
         let elapsed = timestamp.wrapping_sub(*since);
         if !(HOLD_MS..=i32::MAX as u32).contains(&elapsed) { return None; }
-        let corner = Corner { side: vertical.strip, end: horizontal.strip, kind: "hold" };
+        let corner = Corner { side: vertical.strip, end: horizontal.strip, kind: CornerKind::Hold };
         *self = Self::Held { id: start.id };
         Some(corner)
     }
@@ -191,7 +200,7 @@ impl Gesture {
         let mut reason = Cancel::Outside;
         for &region in regions {
             if !region.contains(start) { continue; }
-            if region.tuning.action == Action::Off {
+            if region.tuning.action == Binding::Level(Action::Off) {
                 if region.axis == Axis::Vertical { reason = Cancel::Disabled; }
                 continue;
             }
@@ -209,7 +218,7 @@ impl Gesture {
         }
     }
 
-    fn step(&mut self, frame: &Frame, settings: Settings, zones: Option<&mut ZonePreview>, timestamp: u32)
+    fn step(&mut self, frame: &Frame, settings: Settings, mut zones: Option<&mut ZonePreview>, timestamp: u32)
         -> Option<(Action, i32)>
     {
         if frame.blocked || frame.touches.len() > 1 {
@@ -219,10 +228,10 @@ impl Gesture {
         let Some(&touch) = frame.touches.first() else {
             if let Some(map) = zones {
                 if let Some(hold) = self.take_hold(timestamp) {
-                    map.corner = Some(hold);
+                    map.show_corner(hold);
                 } else if let Self::Choosing { vertical, horizontal, corner_since: Some(since), .. } = self {
                     if timestamp.wrapping_sub(*since) <= TAP_MAX_MS {
-                        map.corner = Some(Corner { side: vertical.strip, end: horizontal.strip, kind: "tap" });
+                        map.show_corner(Corner { side: vertical.strip, end: horizontal.strip, kind: CornerKind::Tap });
                     }
                 }
             }
@@ -254,9 +263,9 @@ impl Gesture {
             return None;
         }
         // An overdue hold wins even if the next valid motion beats the timer.
-        if let Some(map) = zones {
+        if let Some(map) = zones.as_deref_mut() {
             if let Some(hold) = self.take_hold(timestamp) {
-                map.corner = Some(hold);
+                map.show_corner(hold);
                 return None;
             }
         }
@@ -295,6 +304,10 @@ impl Gesture {
             return None;
         }
         *active = true;
+        let Binding::Level(action) = tuning.action else {
+            zones?.swipe(tuning.action, travel, steps);
+            return None;
+        };
         let unit = [60_000, 45_000, 32_000, 24_000, 18_000][usize::from(tuning.sensitivity) - 1];
         let total = travel / unit;
         let moved = total - *steps;
@@ -303,7 +316,7 @@ impl Gesture {
         }
         *steps = total;
         let delta = moved * if tuning.reverse { -2 } else { 2 };
-        Some((tuning.action, delta))
+        Some((action, delta))
     }
 }
 

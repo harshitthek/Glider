@@ -215,6 +215,19 @@ button.zone:focus-visible,button.zone:hover { outline: 1px solid white; outline-
   text-align: center; gap: 8px; pointer-events: none }
 .zone-readout b { font: 600 clamp(17px,2.5vw,24px)/1.2 Bahnschrift,sans-serif }
 .zone-readout span { color: #cecec6; font-size: 13px }
+.layout-feedback { inset: auto 22% 10%; background: #191a19ed; border: 1px solid #ffffff30;
+  border-radius: 10px; gap: 3px; padding: 7px; color: #fff }
+.layout-feedback b { font-size: 16px }
+.shortcut-editor output { display: block; margin: 18px 0; padding: 16px;
+  text-align: center; font: 600 22px var(--mono); background: #232422; color: #ffab78; border-radius: 10px }
+.chord-fields { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 12px; align-items: end }
+.chord-fields select { margin-top: 5px; appearance: auto; padding: 0 5px }
+.chord-fields .direction { display: flex; align-items: center; padding-bottom: 9px }
+.chord-fields input[type=checkbox] { appearance: auto; width: 18px; height: 18px; accent-color: var(--signal) }
+.chord-fields input::after { display: none }
+.shortcut-editor .buttons { justify-content: end }
+.shortcut-editor .buttons .text:first-child { margin-right: auto }
+.zones .buttons { gap: 10px }
 .zones .direction { grid-template-columns: auto auto; align-items: center; padding: 0; cursor: pointer }
 .zone-fields { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px }
 .zone-fields label { font-size: 13px }

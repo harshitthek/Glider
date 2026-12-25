@@ -1,5 +1,6 @@
 //! Panel WMI calls adapted from Margin's brightness.rs. See THIRD-PARTY-NOTICES.txt.
 mod audio;
+pub mod commands;
 mod monitor;
 pub mod probe;
 

@@ -12,24 +12,30 @@ export type Tuning = {
   reverse: boolean
 }
 export type EdgeSettings = Tuning & { action: Action }
-export type Zones = Record<'top' | 'bottom' | 'lower_left' | 'lower_right', Action> & { corners: boolean }
+export type Shortcut = { ctrl: boolean; alt: boolean; shift: boolean; key: number }
+export type Chord = { shortcut: Shortcut }
+export type ZoneAction = Action | 'tracks' | 'play_pause' | 'mute' | 'seek' | Chord
+export type Zones = Record<'top' | 'bottom', ZoneAction> &
+  Record<'lower_left' | 'lower_right', Action> & { corners: boolean }
 export type Region = {
   strip: Edge | 'top' | 'bottom'
   segment: 'whole' | 'upper' | 'lower'
   axis: 'horizontal' | 'vertical'
   x: number; y: number; width: number; height: number
-  tuning: EdgeSettings
+  tuning: Tuning & { action: ZoneAction }
 }
 export type ZonePreview = {
   options: Zones
   regions: Region[]
   active: number | null
   corner: { side: Edge; end: 'top' | 'bottom'; kind: 'tap' | 'hold' } | null
+  media: { command: 'next' | 'previous' | 'play_pause' | 'mute' | 'seek_back' | 'seek_forward' | Chord; count: number } | null
 }
 export const emptyZones: Zones = {
   top: 'off', bottom: 'off', lower_left: 'off', lower_right: 'off', corners: false,
 }
 export type Settings = Record<Edge, EdgeSettings> & {
+  zones?: Zones
   linked: boolean
   startup: boolean
   remember_live: boolean
@@ -42,6 +48,8 @@ export type Snapshot = {
   preview: Settings | null
   calibration: Calibration | null
   zones: ZonePreview | null
+  layout?: ZonePreview | null
+  command_error?: string | null
   preview_epoch: number
   feedback: string | null
   live: boolean
@@ -108,8 +116,20 @@ function sameEdge(a: EdgeSettings, b: EdgeSettings) {
     a.sensitivity === b.sensitivity && a.reverse === b.reverse
 }
 
+function sameBinding(a: ZoneAction, b: ZoneAction): boolean {
+  if (typeof a === 'string' || typeof b === 'string') return a === b
+  const x = a.shortcut
+  const y = b.shortcut
+  return x.ctrl === y.ctrl && x.alt === y.alt && x.shift === y.shift && x.key === y.key
+}
+
+export function sameZones(a = emptyZones, b = emptyZones): boolean {
+  return sameBinding(a.top, b.top) && sameBinding(a.bottom, b.bottom) &&
+    a.lower_left === b.lower_left && a.lower_right === b.lower_right && a.corners === b.corners
+}
+
 export function sameSettings(a: Settings, b: Settings): boolean {
-  return sameEdge(a.left, b.left) && sameEdge(a.right, b.right) &&
+  return sameZones(a.zones, b.zones) && sameEdge(a.left, b.left) && sameEdge(a.right, b.right) &&
     a.linked === b.linked && a.startup === b.startup &&
     a.remember_live === b.remember_live && a.indicator === b.indicator &&
     a.hold === b.hold && a.typing_ms === b.typing_ms

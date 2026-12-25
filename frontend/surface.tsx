@@ -1,4 +1,5 @@
 import { useRef, type PointerEvent, type CSSProperties } from 'react'
+import { LayoutFeedback } from './zones'
 import { calibrationWidth, demoEdge, demoSwipe, tune, type Edge, type Settings, type Snapshot } from './model'
 
 type Editor = {
@@ -170,6 +171,7 @@ export function Surface({ view, demo, change, ...editor }: Editor & {
       <Rail view={{ ...view, settings }} side="right" />
       <Boundary side="left" {...editor} />
       <Boundary side="right" {...editor} />
+      {view.layout && <LayoutFeedback layout={view.layout} />}
       </>}
       {origin && <div className="scan" style={{ left: percent(origin.x), top: percent(origin.y) }} />}
       {touches.length > 0 && <div className="coords">{origin

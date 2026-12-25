@@ -214,7 +214,10 @@ fn packet(msg: &MSG, device: &mut Option<Device>, state: &Shared, wake: &SyncSen
     for report in hid[8..].chunks_exact_mut(length).take(count) {
         let frame = pad.read(report)?;
         if frame.is_none() && pad.batch.remaining == 0 { continue; }
-        if state.lock().unwrap().receive_touchpad(pad.handle.0 as usize, frame, epoch, msg.time, Instant::now()) {
+        let mut runtime = state.lock().unwrap();
+        let tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } as u32;
+        runtime.input_context(tick.wrapping_sub(msg.time));
+        if runtime.receive_touchpad(pad.handle.0 as usize, frame, epoch, msg.time, Instant::now()) {
             let _ = wake.try_send(());
         }
     }
@@ -343,11 +346,13 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
                 let (settings, live, indicator) = {
                     let mut runtime = state.lock().unwrap();
                     let now = Instant::now();
+                    runtime.input_context(0);
                     runtime.input_tick(now, msg.time);
                     (runtime.gesture_settings(), runtime.view.live, runtime.indicator(now))
                 };
                 if let Some(hud) = &mut hud { hud.update(indicator); }
-                let need_keys = !Signals::paused(epoch) && (settings.typing_ms > 0 || (live && settings.hold));
+                let need_keys = !Signals::paused(epoch) &&
+                    (settings.typing_ms > 0 || (live && (settings.hold || !settings.zones.is_empty())));
                 if need_keys != keys {
                     if keyboard(hwnd, need_keys).is_ok() {
                         keys = need_keys;
