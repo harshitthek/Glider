@@ -26,6 +26,8 @@ pub struct Calibration {
     pub samples: Vec<Sample>,
     pub message: Option<&'static str>,
     #[serde(skip)]
+    source: Option<usize>,
+    #[serde(skip)]
     stroke: Option<Stroke>,
     #[serde(skip)]
     waiting_for_lift: bool,
@@ -34,9 +36,21 @@ pub struct Calibration {
 impl Calibration {
     pub fn new(side: Edge, waiting_for_lift: bool) -> Self {
         Self {
-            side, samples: Vec::with_capacity(COUNT), stroke: None, waiting_for_lift,
+            side, samples: Vec::with_capacity(COUNT), source: None, stroke: None, waiting_for_lift,
             message: waiting_for_lift.then_some(LIFT),
         }
+    }
+
+    // Keep only the in-process identity. Reopening the same pad after an
+    // unrelated display or audio notification can keep completed samples.
+    pub fn bind_source(&mut self, source: usize) -> bool {
+        let changed = self.source.is_some_and(|previous| previous != source);
+        if changed {
+            *self = Self::new(self.side, true);
+            self.message = Some("Touchpad changed. Lift, then start again.");
+        }
+        self.source = Some(source);
+        changed
     }
 
     pub fn interrupt(&mut self, message: &'static str) {

@@ -71,6 +71,60 @@ fn calibration_collects_three_clean_lifts_and_never_dispatches_a_level() {
 }
 
 #[test]
+fn calibration_rounding_boundary_replays_at_the_native_step_count() {
+    // Same input as the speed selection regression in tests-web/model.test.mjs.
+    let travel = 860.0_f32 / 7963.0;
+    let now = Instant::now();
+    for (speed, points) in [(4, 8), (5, 12)] {
+        for (start, end, sign) in [(travel, 0.0, 1), (0.0, travel, -1)] {
+            let mut state = Runtime::default();
+            let mut draft = Settings::default();
+            draft.left.sensitivity = speed;
+            state.preview_settings(Some(draft)).unwrap();
+            for frame in [touch(0.03, start), touch(0.03, end), Frame::default()] {
+                assert!(!state.receive(Ok(frame), now));
+            }
+            assert_eq!(state.view.volume, Some(50 + sign * points));
+            assert!(state.delivery.next(now).is_none());
+        }
+    }
+}
+
+#[test]
+fn changing_touchpads_discards_partial_or_complete_calibration_and_requires_lift() {
+    let now = Instant::now();
+    for count in [0, 1, 3] {
+        let mut state = Runtime::default();
+        state.calibrate(Some(Edge::Left)).unwrap();
+        let epoch = state.view.calibration_epoch;
+        let swipe = || [touch(0.03, 0.8), touch(0.03, 0.4), Frame::default()];
+        for _ in 0..count {
+            for frame in swipe() {
+                assert!(!state.receive_touchpad(1, Some(frame), 0, 0, now));
+            }
+        }
+        if count < 3 {
+            assert!(!state.receive_touchpad(1, Some(touch(0.03, 0.8)), 0, 0, now));
+        }
+        assert!(!state.receive_touchpad(2, None, 8, 0, now));
+        let before = state.view.calibration.as_ref().unwrap();
+        assert_eq!(before.samples.len(), count);
+        assert!(serde_json::to_value(before).unwrap().get("source").is_none());
+        for frame in swipe() {
+            assert!(!state.receive_touchpad(2, Some(frame), 0, 0, now));
+        }
+        assert_eq!(state.view.calibration_epoch, epoch + 1);
+        assert!(state.request_calibration(None, epoch, 1000, 1, true).is_err());
+        assert!(state.view.calibration.as_ref().unwrap().samples.is_empty());
+        for frame in swipe() {
+            assert!(!state.receive_touchpad(2, Some(frame), 0, 0, now));
+        }
+        assert_eq!(state.view.calibration.as_ref().unwrap().samples.len(), 1);
+        assert!(state.delivery.next(now).is_none());
+    }
+}
+
+#[test]
 fn calibration_rejects_expired_and_superseded_commands_before_mutating() {
     let mut state = Runtime::default();
     let first = state.view.calibration_epoch;

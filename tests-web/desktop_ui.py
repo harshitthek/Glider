@@ -161,6 +161,58 @@ class DesktopUI(unittest.TestCase):
         expect(self.boundary("Right")).to_have_attribute("aria-valuenow", "22")
         self.assertEqual(self.page.evaluate("[state.calibration, state.preview.right.width, writes]"), [None, 22, []])
 
+    def test_calibration_receipt_keeps_the_proposal_when_the_next_read_fails_or_stalls(self):
+        for stall in (False, True):
+            with self.subTest(stall=stall):
+                self.in_preview()
+                self.button("Calibrate").click()
+                self.page.wait_for_function("!!state.calibration")
+                self.page.evaluate("""stall => {
+                  state.calibration.samples = [.32, .36, .4].map(travel =>
+                    ({x:.13, y:.7, travel, min_width:13}));
+                  const bridge = window.__TAURI_INTERNALS__;
+                  const invoke = bridge.invoke;
+                  let closed = false;
+                  bridge.invoke = async (cmd, args) => {
+                    if (closed && !drafts.length && cmd === 'snapshot') {
+                      if (stall) return new Promise(() => {});
+                      throw Error('Read after closing failed');
+                    }
+                    const result = await invoke(cmd, args);
+                    if (cmd === 'calibrate' && args.side === null) closed = true;
+                    return result;
+                  };
+                }""", stall)
+                self.button("Try in Preview").click()
+                expect(self.button("Skip right edge")).to_be_visible()
+                self.page.wait_for_function("state.preview?.left.width === 13")
+                self.assertEqual(self.page.evaluate("[state.calibration, state.settings.left.width, writes]"),
+                                 [None, 12, []])
+
+    def test_delayed_try_receipt_cannot_replace_a_newer_session(self):
+        self.in_preview()
+        self.button("Calibrate").click()
+        expect(self.button("Start over")).to_be_enabled()
+        self.page.evaluate("""() => {
+          state.calibration.samples = [.32, .36, .4].map(travel =>
+            ({x:.13, y:.7, travel, min_width:13}));
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = async (cmd, args) => {
+            const result = await invoke(cmd, args);
+            if (cmd !== 'calibrate') return result;
+            state.calibration_epoch++;
+            state.brightness = 41;
+            return new Promise(resolve => { window.releaseTry = () => resolve(result); });
+          };
+        }""")
+        self.button("Try in Preview").click()
+        expect(self.page.locator(".channel.left output")).to_have_text("41%")
+        self.page.evaluate("window.releaseTry()")
+        expect(self.button("Calibrate")).to_be_enabled()
+        expect(self.button("Skip right edge")).to_have_count(0)
+        self.assertEqual(self.page.evaluate("[state.preview, drafts, writes]"), [None, [], []])
+
     def test_calibration_trials_skip_reset_and_explicit_apply(self):
         self.in_preview(1.5)
         self.button("Calibrate").click()

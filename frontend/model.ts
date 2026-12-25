@@ -128,7 +128,8 @@ export function proposeCalibration(settings: Settings, session: Calibration, poi
   const { side, samples } = session
   if (samples.some(({ y, travel }) => !Number.isFinite(y) || y < 0 || y > 1 ||
     !Number.isFinite(travel) || travel > 1)) return null
-  const distances = samples.map(s => Math.round(s.travel * 1_000_000))
+  // Reconstruct Rust's f32 travel and f32 product before rounding to whole units.
+  const distances = samples.map(s => Math.round(Math.fround(Math.fround(s.travel) * 1_000_000)))
   if (distances.some(d => d < 100000)) return null
   const median = distances.sort((a, b) => a - b)[1]
   const change = (speed: number) => 2 * Math.trunc(median / units[speed - 1])

@@ -198,6 +198,18 @@ impl Runtime {
         self.receive_in_epoch(input, self.signals.epoch(), 0, now)
     }
 
+    pub fn receive_touchpad(
+        &mut self, source: usize, frame: Option<Frame>, epoch: u64, timestamp: u32, now: Instant,
+    ) -> bool {
+        if epoch != self.signals.epoch() || Signals::paused(epoch) { return false; }
+        if self.view.calibration.as_mut().is_some_and(|session| session.bind_source(source)) {
+            // An already displayed proposal belongs to the previous pad.
+            self.view.calibration_epoch += 1;
+            self.cancel(true);
+        }
+        self.receive_report(frame, epoch, timestamp, now)
+    }
+
     // A hybrid pad can split one frame over several reports. Cancel as soon
     // as the second contact is known, but publish only complete contact sets.
     pub fn receive_report(&mut self, frame: Option<Frame>, epoch: u64, timestamp: u32, now: Instant) -> bool {

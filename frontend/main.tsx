@@ -157,12 +157,20 @@ function App() {
     try {
       const epoch = view.calibration_epoch
       const deadline = Date.now() + previewTimeout
-      const result = await previewReply(invoke('calibrate', { side, epoch, deadline }).then(readSnapshot))
+      const request = invoke<Snapshot>('calibrate', { side, epoch, deadline })
+      const result = await previewReply(request.then(receipt => {
+        if (!suggestion) return readSnapshot()
+        // Try closes the native session. Adopt its receipt without requiring a
+        // second read, while honoring a newer session already seen by polling.
+        const shown = displayedRead.current
+        return shown.data.calibration_epoch >= receipt.calibration_epoch
+          ? shown : { sequence: ++issuedRead.current, data: receipt }
+      }))
       const next = displaySnapshot(result)
       setOffline(false)
       if (next.calibration_epoch !== epoch + 1) return
       if (side) select(side)
-      if (suggestion && session) {
+      if (suggestion && session && !next.calibration && !next.live) {
         update(suggestion)
         setTrial({ side: session.side, both: !!trial && trial.side !== session.side })
       }

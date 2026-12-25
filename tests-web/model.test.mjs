@@ -35,6 +35,18 @@ test('calibration uses median travel, includes each start and replays all speeds
   }
 })
 
+test('calibration rounds the native f32 travel before choosing the nearest speed', () => {
+  // 860 units on a pad with a 7963-unit Y range. Rust rounds the scaled
+  // distance to 108000, so speed 5 would produce 12 points instead of 10.
+  const current = tune(defaults, 'left', { sensitivity: 5 })
+  const input = { side: 'left', samples: samples.map(s => ({ ...s, travel: .107999496 })) }
+  const result = proposeCalibration(current, input, 9)
+  assert.equal(result.travel, .108)
+  assert.equal(result.settings.left.sensitivity, 4)
+  assert.equal(result.achievable, 8)
+  assert.equal(proposeCalibration(current, input, 12).achievable, 12)
+})
+
 test('calibration includes both 22% cutoffs and reports the nearest achievable change', () => {
   for (const [side, x, width] of [['left', 0, 6], ['right', 1, 6], ['left', .22, 22], ['right', .78, 22]]) {
     const input = { side, samples: samples.map(p => ({ ...p, x, travel: .4, min_width: 6 })) }
