@@ -5,7 +5,7 @@ use std::mem::size_of;
 use windows::{
     core::{w, HSTRING},
     Win32::{
-        Foundation::{HINSTANCE, HWND, POINT},
+        Foundation::{HWND, POINT},
         Graphics::Gdi::*,
         UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
     },
@@ -63,7 +63,7 @@ impl Hud {
             let window = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
                 w!("STATIC"), w!("Gliscor"), WS_POPUP,
-                0, 0, 0, 0, HWND::default(), HMENU::default(), HINSTANCE::default(), None,
+                0, 0, 0, 0, None, None, None, None,
             )?;
             Ok(Self { window, meter: None, shown: None })
         }
@@ -85,7 +85,7 @@ impl Hud {
             // Place our window on the destination monitor before measuring its
             // DPI. The foreground process may be unaware of display scaling.
             if (self.meter.is_none() || MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST) != monitor)
-                && SetWindowPos(self.window, HWND_TOPMOST, area.left, area.top, 1, 1,
+                && SetWindowPos(self.window, Some(HWND_TOPMOST), area.left, area.top, 1, 1,
                     SWP_NOACTIVATE | SWP_HIDEWINDOW).is_err() {
                 return;
             }

@@ -3,7 +3,7 @@ use std::mem::size_of;
 use windows::{
     core::{w, Result},
     Win32::{
-        Foundation::{COLORREF, HANDLE, HWND, POINT, RECT, SIZE},
+        Foundation::{COLORREF, HWND, POINT, RECT, SIZE},
         Graphics::Gdi::*,
         UI::{Accessibility::{HIGHCONTRASTW, HCF_HIGHCONTRASTON}, WindowsAndMessaging::*},
     },
@@ -158,22 +158,22 @@ impl Meter {
         };
         unsafe {
             let mut bits = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(HDC::default(), &info, DIB_RGB_COLORS,
-                &mut bits, HANDLE::default(), 0).ok()?;
-            let dc = CreateCompatibleDC(HDC::default());
+            let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS,
+                &mut bits, None, 0).ok()?;
+            let dc = CreateCompatibleDC(None);
             if dc.is_invalid() || bits.is_null() {
                 if !dc.is_invalid() { let _ = DeleteDC(dc); }
-                let _ = DeleteObject(bitmap);
+                let _ = DeleteObject(bitmap.into());
                 return None;
             }
-            let old = SelectObject(dc, bitmap);
+            let old = SelectObject(dc, bitmap.into());
             if old.is_invalid() {
                 let _ = DeleteDC(dc);
-                let _ = DeleteObject(bitmap);
+                let _ = DeleteObject(bitmap.into());
                 return None;
             }
             let font = |height, weight, face| CreateFontW(-px(height), 0, 0, 0, weight,
-                0, 0, 0, DEFAULT_CHARSET.0.into(), 0, 0, ANTIALIASED_QUALITY.0.into(), 0, face);
+                0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, face);
             let meter = Self {
                 dpi, size, dc, old, bitmap, bits: bits.cast(),
                 label: font(16, FW_SEMIBOLD.0 as i32, w!("Segoe UI Semibold")),
@@ -193,7 +193,7 @@ impl Meter {
         let mut utf16: Vec<_> = value.encode_utf16().collect();
         let align = if icon { DT_CENTER } else { DT_RIGHT };
         unsafe {
-            let previous = SelectObject(self.dc, if icon { self.symbol } else { self.label });
+            let previous = SelectObject(self.dc, (if icon { self.symbol } else { self.label }).into());
             if previous.is_invalid() { return; }
             let _ = SetTextColor(self.dc, COLORREF(0xffffff));
             DrawTextW(self.dc, &mut utf16, &mut rect, DT_SINGLELINE | DT_VCENTER | align);
@@ -246,9 +246,9 @@ impl Meter {
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         unsafe {
-            UpdateLayeredWindow(window, HDC::default(), Some(&position), Some(&self.size),
-                self.dc, Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)?;
-            SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
+            UpdateLayeredWindow(window, None, Some(&position), Some(&self.size),
+                Some(self.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)?;
+            SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0,
                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
         }
     }
@@ -259,9 +259,9 @@ impl Drop for Meter {
         unsafe {
             SelectObject(self.dc, self.old);
             let _ = DeleteDC(self.dc);
-            let _ = DeleteObject(self.bitmap);
-            if !self.label.is_invalid() { let _ = DeleteObject(self.label); }
-            if !self.symbol.is_invalid() { let _ = DeleteObject(self.symbol); }
+            let _ = DeleteObject(self.bitmap.into());
+            if !self.label.is_invalid() { let _ = DeleteObject(self.label.into()); }
+            if !self.symbol.is_invalid() { let _ = DeleteObject(self.symbol.into()); }
         }
     }
 }
