@@ -385,7 +385,7 @@ impl Runtime {
         }
         if let Some(intent) = intent {
             if self.view.live {
-                self.view.command_error = self.commands.push(intent, now).err();
+                self.queue_command(intent, now);
             }
             return false;
         }

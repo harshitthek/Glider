@@ -1,5 +1,5 @@
 use crate::gesture::zones::{Command, Shortcut};
-use std::{sync::mpsc, time::Duration};
+use std::{sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::Duration};
 use windows::{
     Foundation::{AsyncOperationCompletedHandler, IAsyncOperation},
     Media::Control::{
@@ -7,14 +7,17 @@ use windows::{
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
     },
     Win32::{
+        Foundation::HWND,
         Media::Audio::{eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator},
         System::{
             Com::{CoCreateInstance, CLSCTX_ALL, CLSCTX_INPROC_SERVER},
             WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
         },
         UI::{
+            Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
             Input::KeyboardAndMouse::*,
-            WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+            WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId,
+                EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT},
         },
     },
 };
@@ -27,20 +30,53 @@ const REJECTED: &str = "The active player did not accept the command.";
 const TIMED_OUT: &str = "The player timed out. Check playback before trying again.";
 const AUDIO: &str = "Could not toggle mute on the default audio output.";
 
+// The input thread owns the message loop. The callback can run reentrantly,
+// so it only records that focus changed, even if the same window is back.
+static FOCUS_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+unsafe extern "system" fn focus_changed(
+    _: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32,
+) {
+    FOCUS_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+pub struct FocusWatch(HWINEVENTHOOK);
+
+impl FocusWatch {
+    pub fn install() -> Option<Self> {
+        let hook = unsafe {
+            SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None,
+                Some(focus_changed), 0, 0, WINEVENT_OUTOFCONTEXT)
+        };
+        if hook.0.is_null() { return None; }
+        FOCUS_GENERATION.store(1, Ordering::Relaxed);
+        Some(Self(hook))
+    }
+}
+
+impl Drop for FocusWatch {
+    fn drop(&mut self) {
+        unsafe { let _ = UnhookWinEvent(self.0); }
+        FOCUS_GENERATION.store(0, Ordering::Relaxed);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Destination {
     pub window: usize,
     pub process: u32,
+    pub generation: u64,
 }
 
 pub fn foreground() -> Option<Destination> {
     unsafe {
+        let generation = FOCUS_GENERATION.load(Ordering::Relaxed);
         let window = GetForegroundWindow();
         let mut process = 0;
         if window.0.is_null() || GetWindowThreadProcessId(window, Some(&mut process)) == 0 || process == 0 {
             return None;
         }
-        Some(Destination { window: window.0 as usize, process })
+        Some(Destination { window: window.0 as usize, process, generation })
     }
 }
 
@@ -54,10 +90,14 @@ impl Output {
         if !allowed() { return Err(CANCELLED); }
         match command {
             Command::Shortcut(chord) => {
+                if target.generation == 0 {
+                    return Err("Window tracking unavailable. Restart Gliscor before using shortcuts.");
+                }
                 if target.process == std::process::id() {
                     return Err("Switch to the app that should receive the shortcut.");
                 }
-                send_chord(chord, |vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }, allowed, send_keys)
+                send_chord(chord, |vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }, allowed,
+                    |keys| send_keys(keys, target))
             }
             _ if !self.0 => Err("Windows media controls are unavailable."),
             Command::Mute => toggle_mute(allowed),
@@ -172,7 +212,7 @@ fn seek_target(position: i64, min: i64, max: i64, forward: bool) -> Result<i64> 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key { code: u8, up: bool }
 
-fn send_keys(keys: &[Key]) -> usize {
+fn send_keys(keys: &[Key], target: Destination) -> usize {
     let inputs: Vec<_> = keys.iter().map(|key| {
         let mut flags = KEYBD_EVENT_FLAGS(0);
         if key.up { flags |= KEYEVENTF_KEYUP; }
@@ -184,6 +224,8 @@ fn send_keys(keys: &[Key]) -> usize {
             } },
         }
     }).collect();
+    // Recheck after building the batch. Always allow cleanup of a partial send.
+    if keys.first().is_some_and(|key| !key.up) && foreground() != Some(target) { return 0; }
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) as usize }
 }
 
@@ -220,6 +262,14 @@ mod tests {
     use super::*;
 
     const CHORD: Shortcut = Shortcut { ctrl: true, alt: false, shift: true, key: b'K' };
+
+    #[test]
+    fn missing_window_tracking_refuses_shortcuts_before_reading_keys() {
+        let target = Destination { window: 1, process: std::process::id(), generation: 0 };
+        let mut output = Output(false);
+        assert_eq!(output.send(Command::Shortcut(CHORD), target, || true),
+            Err("Window tracking unavailable. Restart Gliscor before using shortcuts."));
+    }
 
     #[test]
     fn stalled_player_is_cancelled_and_a_late_callback_cannot_complete_the_next_request() {

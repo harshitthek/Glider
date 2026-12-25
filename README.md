@@ -47,9 +47,11 @@ Select **Lower left** or **Lower right** to split a side. The lower half starts 
 
 Striped corners show where two enabled strips overlap. Swipe along one edge to choose it. An even diagonal leaves both meters alone. With **Corner play/pause and mute** on, a tap within 220 ms previews play/pause. A steady 500 ms hold previews a mute toggle and prevents a swipe until lift. A physical click cancels recognition.
 
-All extra zones start off. Preview shows the command and step count without changing Windows levels, controlling a player or sending keys. **Keep zones** adds the layout to your draft. Choose **Apply changes**, then **Live**. **Done**, **Esc** or switching windows discards edits still in the zone editor.
+Extra zones start off on a new layout. Reopening **Try zones** shows the assignments in your current draft or saved settings. Preview shows the command and step count without changing Windows levels, controlling a player or sending keys. **Keep zones** adds the layout to your draft. Choose **Apply changes**, then **Live**. **Done**, **Esc** or switching windows discards edits still in the zone editor.
 
-Live sends corner actions on lift. Mute uses the default audio output. Playback controls use the current Windows media session, which can belong to a background app. Check the status line if a player is unavailable or a command fails. Release any held modifiers before using a shortcut and focus the receiving app. Changing windows or pressing Esc cancels pending actions. Commands waiting 500 ms expire.
+Live sends corner actions on lift. Mute uses the default audio output. Playback controls use the current Windows media session, which can belong to a background app. Check the status line if a player is unavailable or a command fails. Commands waiting 500 ms expire.
+
+Release held modifiers and keep the receiving app in focus until the shortcut finishes. Gliscor cancels pending actions when it detects a window switch or Esc. Windows delivers keystrokes to the active window, so a last-moment switch can still redirect a shortcut. Avoid bindings that send, delete or confirm something without a prompt.
 
 ## Touchpad and level feedback
 

@@ -310,6 +310,7 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
         if SetTimer(hwnd, 1, if listener.registered { 50 } else { 1000 }, None) == 0 {
             return Err(windows::core::Error::from_win32());
         }
+        let _focus_watch = crate::output::commands::FocusWatch::install();
         let mut hud = hud::Hud::new().ok();
         let mut hook = None;
         let mut keys = false;

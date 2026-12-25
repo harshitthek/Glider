@@ -25,6 +25,8 @@ pub(super) struct Queue {
     input_delay: Duration,
     contact: u64,
     serial: u64,
+    // Keep a partial failure visible through the rest of that swipe.
+    error_contact: Option<u64>,
 }
 
 impl Queue {
@@ -44,11 +46,10 @@ impl Queue {
 
     // A continuous level can replace its target. Each command needs its own
     // place in the queue, including steps reported in a single HID frame.
-    pub(super) fn push(&mut self, intent: MediaPreview, now: Instant) -> Result<(), &'static str> {
+    fn push(&mut self, intent: MediaPreview, now: Instant) -> Result<(), &'static str> {
         // A later foreground sample can invalidate a contact, never redirect it.
         let target = self.contact_target.ok_or("No active window for this action.")?;
         if self.foreground != Some(target) { return Err("Window changed. Lift and try again."); }
-        self.expire(now);
         let remaining = MAX_AGE.saturating_sub(self.input_delay);
         if remaining.is_zero() { return Err(EXPIRED); }
         if intent.count == 0 || intent.count as usize > MAX_PENDING - self.jobs.len() {
@@ -91,15 +92,31 @@ impl Runtime {
             self.commands.input_delay = Duration::from_millis(u64::from(message_age_ms));
             if self.commands.input_delay >= MAX_AGE {
                 self.cancel(true);
-                self.view.command_error = Some(EXPIRED);
+                self.command_error(EXPIRED);
             }
+        }
+    }
+
+    fn command_error(&mut self, message: &'static str) {
+        self.commands.error_contact = Some(self.commands.contact);
+        self.view.command_error = Some(message);
+    }
+
+    fn expire_commands(&mut self, now: Instant) {
+        if self.commands.expire(now) { self.command_error(EXPIRED); }
+    }
+
+    pub(super) fn queue_command(&mut self, intent: MediaPreview, now: Instant) {
+        self.expire_commands(now);
+        if let Err(message) = self.commands.push(intent, now) {
+            self.command_error(message);
         }
     }
 
     fn next_command(&mut self, now: Instant) -> Option<Job> {
         self.poll(now);
         if !self.view.live || self.view.layout.is_none() { return None; }
-        if self.commands.expire(now) { self.view.command_error = Some(EXPIRED); }
+        self.expire_commands(now);
         self.commands.jobs.front().copied()
     }
 
@@ -115,8 +132,15 @@ impl Runtime {
         self.commands.jobs.pop_front();
         if let Err(message) = result {
             self.commands.jobs.retain(|next| next.contact != job.contact);
+            self.commands.error_contact = Some(job.contact);
             self.view.command_error = Some(message);
-        } else if job.command == Command::Mute {
+            return;
+        }
+        if self.commands.error_contact.is_some_and(|failed| failed < job.contact) {
+            self.view.command_error = None;
+            self.commands.error_contact = None;
+        }
+        if job.command == Command::Mute {
             self.levels.written(Action::Volume);
             self.refresh_levels();
         }
@@ -150,7 +174,7 @@ mod tests {
     use super::*;
     use crate::gesture::{Frame, Settings, Touch, zones::{Binding, Media, Shortcut, Zones}};
 
-    const APP: Destination = Destination { window: 11, process: 22 };
+    const APP: Destination = Destination { window: 11, process: 22, generation: 1 };
     const CHORD: Shortcut = Shortcut { ctrl: true, alt: false, shift: true, key: b'K' };
 
     fn settings() -> Settings {
@@ -322,6 +346,51 @@ mod tests {
             assert!(state.allowed(job, Some(target), now));
             assert_eq!(job.command, Command::Shortcut(CHORD));
         }
+    }
+
+    #[test]
+    fn a_switch_away_and_back_between_samples_invalidates_the_queued_shortcut() {
+        let mut state = live();
+        let start = Instant::now();
+        report(&mut state, start, 0, Some((0.30, 0.95)));
+        report(&mut state, start, 10, Some((0.62, 0.95)));
+        report(&mut state, start, 20, None);
+        let job = state.next_command(at(start, 21)).unwrap();
+        assert_eq!(job.command, Command::Shortcut(CHORD));
+        let returned = Destination { generation: APP.generation + 2, ..APP };
+        assert!(!state.allowed(job, Some(returned), at(start, 22)));
+        assert!(state.commands.jobs.is_empty());
+    }
+
+    #[test]
+    fn enqueue_reports_expired_steps_even_when_the_new_step_succeeds() {
+        let mut state = live();
+        let start = Instant::now();
+        report(&mut state, start, 0, Some((0.30, 0.05)));
+        state.commands.input_delay = Duration::from_millis(490);
+        report(&mut state, start, 10, Some((0.62, 0.05)));
+        assert_eq!(state.commands.jobs.len(), 2);
+        state.commands.input_delay = Duration::ZERO;
+        report(&mut state, start, 20, Some((0.46, 0.05)));
+        assert_eq!(state.view.command_error, Some(EXPIRED));
+        assert_eq!(drain(&mut state, at(start, 21)), [Command::Previous]);
+        assert_eq!(state.view.command_error, Some(EXPIRED));
+    }
+
+    #[test]
+    fn success_on_an_already_queued_later_swipe_clears_a_delayed_failure() {
+        let mut state = live();
+        let start = Instant::now();
+        for ms in [0, 30] {
+            report(&mut state, start, ms, Some((0.30, 0.05)));
+            report(&mut state, start, ms + 10, Some((0.50, 0.05)));
+            report(&mut state, start, ms + 20, None);
+        }
+        let job = state.next_command(at(start, 51)).unwrap();
+        state.finish_command(job, Err("player unavailable"));
+        assert_eq!(state.view.command_error, Some("player unavailable"));
+        assert_eq!(drain(&mut state, at(start, 52)), [Command::Next]);
+        assert!(state.view.command_error.is_none());
     }
 
     #[test]
