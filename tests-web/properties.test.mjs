@@ -35,14 +35,38 @@ test('extra reports, pauses and direction changes preserve each swipe endpoint',
   }
 })
 
+// Use a 1024-unit pad so both axes are exactly representable in Rust's f32.
+// Derive min_width from the deepest point, as the native recognizer does.
+function calibrationStroke(side, start, end, distance) {
+  const deepest = Math.max(start, end) / 1024
+  assert.ok(start >= 0 && start / 1024 <= .22)
+  assert.ok(end >= 0 && deepest <= .245 && Math.abs(end - start) / 1024 <= .035)
+  assert.ok(distance / 1024 >= .1 && distance <= 1024)
+  return {
+    x: side === 'left' ? start / 1024 : 1 - start / 1024,
+    y: 1, travel: distance / 1024,
+    min_width: Math.max(6, Math.ceil((deepest - .025) * 100)),
+  }
+}
+
+test('calibration stroke widths respect both edge limits and the motion allowance', () => {
+  for (const side of ['left', 'right']) {
+    assert.equal(calibrationStroke(side, 0, 0, 103).min_width, 6)
+    assert.equal(calibrationStroke(side, 128, 93, 512).min_width, 10)
+    assert.equal(calibrationStroke(side, 128, 129, 512).min_width, 11)
+    assert.equal(calibrationStroke(side, 225, 250, 1024).min_width, 22)
+    assert.throws(() => calibrationStroke(side, 128, 164, 512), assert.AssertionError)
+  }
+})
+
 test('sample order cannot change the proposed edge width or speed', () => {
   const pick = generator(0xc411b)
   for (const side of ['left', 'right']) {
     for (let trial = 0; trial < 100; trial++) {
       const samples = Array.from({ length: 3 }, () => {
-        const inset = pick(221) / 1000
-        return { x: side === 'left' ? inset : 1 - inset, y: 1,
-          travel: (100 + pick(901)) / 1000, min_width: 6 + pick(17) }
+        const start = pick(226)
+        const end = Math.min(250, Math.max(0, start + pick(71) - 35))
+        return calibrationStroke(side, start, end, 103 + pick(922))
       })
       const points = 1 + pick(50)
       const propose = samples => proposeCalibration(defaults, { side, samples }, points)

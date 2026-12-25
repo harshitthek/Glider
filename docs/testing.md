@@ -9,7 +9,7 @@ Run commands from the repository root after [setting up the project](development
 | Command | What it checks |
 | --- | --- |
 | `npm test` | Node tests for the browser model, settings and shared swipe fixtures |
-| `npm run test:coverage` | The same suite with coverage for `frontend/model.ts`. CI requires 95% of lines and 90% of branches. |
+| `npm run test:coverage` | The same suite with coverage for loaded `.ts` files under `frontend/`. CI requires 95% of lines and 90% of branches. A report with no measured lines fails. |
 | `npm run build` | TypeScript and the production frontend bundle |
 | `python -B .github/check_versions.py` | Package names and versions across manifests and lockfiles, using Python 3.11 or newer |
 | `python -B -m unittest discover -s .github -v` | Portable package checks with temporary files, including a swapped executable with a matching checksum |
@@ -28,6 +28,8 @@ The [reader integration test](../src-tauri/tests/level_reader.rs) launches the e
 ## Reproduce a failing case
 
 The [model tests](../tests-web/properties.test.mjs) use fixed seeds. Run `node --test tests-web/properties.test.mjs` to replay the same swipe paths and calibration samples. A swipe failure includes the trial and segment. Keep the turning points when reducing a failure to a short trace.
+
+Calibration samples use a simulated 1024-unit pad. Each stroke starts within 22% of the edge, travels at least 10% vertically and moves at most 3.5% sideways. Its minimum width comes from the deepest point reached, including the recognizer’s 2.5% motion allowance.
 
 The Rust suite tries every truncation point in two saved settings formats and checks shortcut keys against all eight modifier combinations. It also replays a shortcut across two simulated touchpads that reuse a contact ID. These tests never send keystrokes.
 
