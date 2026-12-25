@@ -11,31 +11,41 @@ pub enum Action {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Settings {
-    pub left: Action,
-    pub right: Action,
+pub struct EdgeSettings {
+    pub action: Action,
     pub width: u8,
     pub sensitivity: u8,
     pub reverse: bool,
-    #[serde(default)]
+}
+
+impl EdgeSettings {
+    fn valid(self) -> bool {
+        (6..=22).contains(&self.width) && (1..=5).contains(&self.sensitivity)
+    }
+
+    fn width_fraction(self) -> f32 {
+        f32::from(self.width) / 100.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub left: EdgeSettings,
+    pub right: EdgeSettings,
+    pub linked: bool,
     pub startup: bool,
-    #[serde(default)]
     pub remember_live: bool,
-    #[serde(default = "indicator_default")]
     pub indicator: bool,
-    #[serde(default)]
     pub typing_ms: u16,
-    #[serde(default)]
     pub hold: bool,
 }
 
-fn indicator_default() -> bool { true }
-
 impl Default for Settings {
     fn default() -> Self {
+        let left = EdgeSettings { action: Action::Volume, width: 12, sensitivity: 3, reverse: false };
         Self {
-            left: Action::Volume, right: Action::Brightness,
-            width: 12, sensitivity: 3, reverse: false,
+            left, right: EdgeSettings { action: Action::Brightness, ..left }, linked: false,
             startup: false, remember_live: false, indicator: true, typing_ms: 0, hold: false,
         }
     }
@@ -43,11 +53,14 @@ impl Default for Settings {
 
 impl Settings {
     pub fn valid(self) -> bool {
-        (6..=22).contains(&self.width) && (1..=5).contains(&self.sensitivity)
-            && self.typing_ms <= 1500
+        let same_tuning = self.left.width == self.right.width
+            && self.left.sensitivity == self.right.sensitivity
+            && self.left.reverse == self.right.reverse;
+        self.left.valid() && self.right.valid() && self.typing_ms <= 1500
+            && (!self.linked || same_tuning)
     }
 
-    pub fn action(self, edge: Edge) -> Action {
+    fn edge(self, edge: Edge) -> EdgeSettings {
         match edge {
             Edge::Left => self.left,
             Edge::Right => self.right,
@@ -122,17 +135,16 @@ impl Gesture {
             *self = Self::Ignored(Cancel::InvalidPosition);
             return None;
         }
-        let width = f32::from(settings.width) / 100.0;
         if matches!(self, Self::Idle) {
-            let edge = if touch.x <= width {
+            let edge = if touch.x <= settings.left.width_fraction() {
                 Some(Edge::Left)
-            } else if touch.x >= 1.0 - width {
+            } else if touch.x >= (100.0 - f32::from(settings.right.width)) / 100.0 {
                 Some(Edge::Right)
             } else {
                 None
             };
             *self = match edge {
-                Some(edge) if settings.action(edge) != Action::Off => Self::Tracking {
+                Some(edge) if settings.edge(edge).action != Action::Off => Self::Tracking {
                     edge, start: touch, steps: 0, active: false,
                 },
                 Some(_) => Self::Ignored(Cancel::Disabled),
@@ -141,6 +153,7 @@ impl Gesture {
             return None;
         }
         let Self::Tracking { edge, start, steps, active } = self else { return None };
+        let tuning = settings.edge(*edge);
         let distance = if *edge == Edge::Left { touch.x } else { 1.0 - touch.x };
         let dx = (touch.x - start.x).abs();
         let dy = start.y - touch.y;
@@ -148,7 +161,7 @@ impl Gesture {
             *self = Self::Ignored(Cancel::ChangedContact);
             return None;
         }
-        if distance > width + 0.025 || (!*active && dx > 0.035 && dx > dy.abs()) {
+        if distance > tuning.width_fraction() + 0.025 || (!*active && dx > 0.035 && dx > dy.abs()) {
             *self = Self::Ignored(Cancel::Drift);
             return None;
         }
@@ -159,15 +172,15 @@ impl Gesture {
             return None;
         }
         *active = true;
-        let unit = [60_000, 45_000, 32_000, 24_000, 18_000][usize::from(settings.sensitivity) - 1];
+        let unit = [60_000, 45_000, 32_000, 24_000, 18_000][usize::from(tuning.sensitivity) - 1];
         let total = travel / unit;
         let moved = total - *steps;
         if moved == 0 {
             return None;
         }
         *steps = total;
-        let delta = moved * if settings.reverse { -2 } else { 2 };
-        Some((settings.action(*edge), delta))
+        let delta = moved * if tuning.reverse { -2 } else { 2 };
+        Some((tuning.action, delta))
     }
 }
 
@@ -216,8 +229,9 @@ mod tests {
 
     #[test]
     fn assignments_and_validation() {
-        let s = Settings { left: Action::Off, right: Action::Volume, reverse: true,
-                           width: 22, sensitivity: 5, ..Settings::default() };
+        let mut s = Settings::default();
+        s.left.action = Action::Off;
+        s.right = EdgeSettings { action: Action::Volume, reverse: true, width: 22, sensitivity: 5 };
         let mut g = Gesture::Idle;
         g.advance(&one(0.0, 0.5), s);
         assert_eq!(g.advance(&one(0.0, 0.1), s), None);
@@ -225,11 +239,19 @@ mod tests {
         g.advance(&one(0.8, 0.5), s);
         assert_eq!(g.advance(&one(0.8, 0.6), s), Some((Action::Volume, 10)));
         assert!(s.valid());
-        for width in [0, 5, 23, 255] {
-            assert!(!Settings { width, ..s }.valid());
-        }
-        for sensitivity in [0, 6, 255] {
-            assert!(!Settings { sensitivity, ..s }.valid());
+        for left in [false, true] {
+            for width in [0, 5, 6, 22, 23, 255] {
+                let mut changed = s;
+                let side = if left { &mut changed.left } else { &mut changed.right };
+                side.width = width;
+                assert_eq!(changed.valid(), matches!(width, 6 | 22));
+            }
+            for sensitivity in [0, 1, 5, 6, 255] {
+                let mut changed = s;
+                let side = if left { &mut changed.left } else { &mut changed.right };
+                side.sensitivity = sensitivity;
+                assert_eq!(changed.valid(), matches!(sensitivity, 1 | 5));
+            }
         }
         for raw in ["", "null", "{}"] {
             assert!(serde_json::from_str::<Settings>(raw).is_err());

@@ -139,7 +139,7 @@ pub(super) fn start(shared: &Shared) {
                 if requests.recv().is_err() { return; }
                 continue;
             };
-            let actions = [settings.left, settings.right];
+            let actions = [settings.left.action, settings.right.action];
             let audio = actions.contains(&Action::Volume);
             let panel = actions.contains(&Action::Brightness);
             if session != Some(sample.request) {

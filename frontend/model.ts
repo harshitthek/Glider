@@ -1,10 +1,14 @@
 export type Action = 'volume' | 'brightness' | 'off'
 export type Edge = 'left' | 'right'
 export type Point = { id: number; x: number; y: number }
-export type Settings = Record<Edge, Action> & {
+export type Tuning = {
   width: number
   sensitivity: number
   reverse: boolean
+}
+export type EdgeSettings = Tuning & { action: Action }
+export type Settings = Record<Edge, EdgeSettings> & {
+  linked: boolean
   startup: boolean
   remember_live: boolean
   indicator: boolean
@@ -13,6 +17,7 @@ export type Settings = Record<Edge, Action> & {
 }
 export type Snapshot = {
   settings: Settings
+  preview: Settings | null
   live: boolean
   status: string
   volume: number | null
@@ -27,34 +32,60 @@ export type Snapshot = {
 }
 
 export const defaults: Settings = {
-  left: 'volume', right: 'brightness', width: 12, sensitivity: 3, reverse: false,
+  left: { action: 'volume', width: 12, sensitivity: 3, reverse: false },
+  right: { action: 'brightness', width: 12, sensitivity: 3, reverse: false },
+  linked: false,
   startup: false, remember_live: false, indicator: true, hold: false, typing_ms: 0,
 }
 export const initial: Snapshot = {
-  settings: defaults, live: false, status: 'Waiting for touch',
+  settings: defaults, preview: null, live: false, status: 'Waiting for touch',
   volume: 50, brightness: 50, edge: null, touches: [], error: null,
   muted: false, hold_available: false, recovery: false, reading: false,
 }
 
 export function swap(settings: Settings): Settings {
-  return { ...settings, left: settings.right, right: settings.left }
+  return {
+    ...settings,
+    left: { ...settings.left, action: settings.right.action },
+    right: { ...settings.right, action: settings.left.action },
+  }
+}
+
+export function tune(settings: Settings, side: Edge, changes: Partial<Tuning>): Settings {
+  const next = { ...settings[side], ...changes }
+  const result = { ...settings, [side]: next }
+  if (settings.linked) {
+    const other = side === 'left' ? 'right' : 'left'
+    result[other] = { ...next, action: settings[other].action }
+  }
+  return result
+}
+
+export function toggleLink(settings: Settings, source: Edge): Settings {
+  return settings.linked ? { ...settings, linked: false } : tune({ ...settings, linked: true }, source, {})
+}
+
+function sameEdge(a: EdgeSettings, b: EdgeSettings) {
+  return a.action === b.action && a.width === b.width &&
+    a.sensitivity === b.sensitivity && a.reverse === b.reverse
 }
 
 export function sameSettings(a: Settings, b: Settings): boolean {
-  return a.left === b.left && a.right === b.right && a.reverse === b.reverse &&
-    a.width === b.width && a.sensitivity === b.sensitivity && a.startup === b.startup &&
+  return sameEdge(a.left, b.left) && sameEdge(a.right, b.right) &&
+    a.linked === b.linked && a.startup === b.startup &&
     a.remember_live === b.remember_live && a.indicator === b.indicator &&
     a.hold === b.hold && a.typing_ms === b.typing_ms
 }
 
 // The standalone browser demo has no IPC access. Desktop gestures run entirely in Rust.
 export function demoEdge(x: number, settings: Settings): Edge | null {
-  const width = settings.width / 100
-  const edge = x <= width ? 'left' : x >= 1 - width ? 'right' : null
-  return edge && settings[edge] !== 'off' ? edge : null
+  if (!(x >= 0 && x <= 1)) return null
+  const edge = x <= settings.left.width / 100 ? 'left' :
+    x >= (100 - settings.right.width) / 100 ? 'right' : null
+  return edge && settings[edge].action !== 'off' ? edge : null
 }
 
-export function demoSwipe(level: number, settings: Settings) {
+export function demoSwipe(level: number, settings: Tuning) {
   const step = [60000, 45000, 32000, 24000, 18000][settings.sensitivity - 1]
   let active = false
   let previous = 0

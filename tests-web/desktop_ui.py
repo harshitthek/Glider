@@ -16,24 +16,40 @@ ORIGIN = "http://gliscor.test"
 BRIDGE = """
 window.isTauri = true;
 window.state = {
-  settings: {left: 'brightness', right: 'volume', width: 12, sensitivity: 3,
-    reverse: false, startup: false, remember_live: false, indicator: true,
+  settings: {
+    left: {action: 'brightness', width: 12, sensitivity: 3, reverse: false},
+    right: {action: 'volume', width: 12, sensitivity: 3, reverse: false},
+    linked: false, startup: false, remember_live: false, indicator: true,
     hold: false, typing_ms: 0},
+  preview: null,
   status: 'Touchpad connected', live: true, reading: false, volume: 40,
   brightness: 70, muted: false, hold_available: false, recovery: false,
   touches: [], edge: null, error: null
 };
 window.writes = [];
+window.drafts = [];
 window.__TAURI_INTERNALS__ = {invoke: async (cmd, args) => {
   if (cmd === 'snapshot') {
     if (window.offline) throw Error('Disconnected');
     return structuredClone(state);
   }
+  if (cmd === 'preview_settings') {
+    if (state.live) throw 'Already live';
+    drafts.push(args.settings);
+    if (window.failPreview) throw 'Preview unavailable';
+    state.preview = args.settings;
+    return structuredClone(state);
+  }
   writes.push([cmd, args]);
-  if (cmd === 'set_live') state.live = args.live;
+  if (cmd === 'set_live') {
+    if (args.live && state.preview) throw 'Resolve the draft first';
+    state.live = args.live;
+    state.preview = null;
+  }
   else if (cmd === 'save_settings') {
     if (window.failSave) throw 'Could not save settings';
     state.settings = args.settings;
+    state.preview = null;
     if (args.recover) state.recovery = false;
   } else throw Error('Unexpected command ' + cmd);
   return structuredClone(state);
@@ -74,6 +90,265 @@ class DesktopUI(unittest.TestCase):
 
     def button(self, name):
         return self.page.get_by_role("button", name=name, exact=True)
+
+    def in_preview(self, scale=1):
+        self.page.close()
+        self.page = self.browser.new_page(viewport={"width": 640, "height": 490}, device_scale_factor=scale)
+        self.addCleanup(self.page.close)
+        self.page.route("**/*", serve)
+        self.page.add_init_script(BRIDGE + "\nstate.live = false;")
+        self.page.goto(ORIGIN)
+        expect(self.button("Preview")).to_have_attribute("aria-pressed", "true")
+
+    def boundary(self, side):
+        return self.page.get_by_role("slider", name=side + " boundary")
+
+    def test_stalled_preview_times_out_and_retry_can_finish(self):
+        self.in_preview()
+        self.page.evaluate("""() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = (cmd, args) => {
+            if (cmd !== 'preview_settings') return invoke(cmd, args);
+            bridge.invoke = invoke;
+            return new Promise(() => {});
+          };
+        }""")
+        self.boundary("Left").press("Home")
+        expect(self.button("Retry")).to_be_enabled(timeout=9000)
+        self.button("Retry").click()
+        expect(self.button("Apply changes")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("[state.preview.left.width, writes]"), [6, []])
+
+    def test_superseded_preview_failures_do_not_block_the_latest_draft(self):
+        self.in_preview()
+        self.page.evaluate("""() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = (cmd, args) => {
+            if (cmd !== 'preview_settings') return invoke(cmd, args);
+            bridge.invoke = invoke;
+            return new Promise((_, reject) => { window.rejectDraft = reject; });
+          };
+        }""")
+        self.boundary("Left").press("Home")
+        self.page.wait_for_function("!!window.rejectDraft")
+        self.boundary("Right").press("End")
+        self.page.evaluate("window.rejectDraft('old draft')")
+        expect(self.button("Apply changes")).to_be_enabled()
+        expect(self.button("Retry")).to_have_count(0)
+        self.assertEqual(self.page.evaluate("[state.preview.left.width, state.preview.right.width, writes]"), [6, 22, []])
+
+    def test_late_preview_reply_does_not_restore_a_pre_pause_snapshot(self):
+        for delayed in ("preview_settings", "snapshot"):
+            with self.subTest(delayed=delayed):
+                self.in_preview()
+                self.check_delayed_pause(delayed)
+
+    def check_delayed_pause(self, delayed):
+        self.page.evaluate("""delayed => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = async (cmd, args) => {
+            const result = await invoke(cmd, args);
+            if (cmd === delayed && state.preview && !window.releaseAck) {
+              state.preview = null;
+              state.brightness = 41;
+              return new Promise(resolve => { window.releaseAck = () => resolve(result); });
+            }
+            return result;
+          };
+        }""", delayed)
+        self.boundary("Left").press("Home")
+        self.page.wait_for_function("!!window.releaseAck")
+        expect(self.page.locator(".channel.left output")).to_have_text("41%")
+        self.page.evaluate("""() => {
+          window.staleLevel = false;
+          const level = document.querySelector('.channel.left output');
+          new MutationObserver(() => {
+            if (level.textContent === '70%') window.staleLevel = true;
+          }).observe(level, {subtree:true, childList:true, characterData:true});
+          window.releaseAck();
+        }""")
+        self.page.wait_for_function("drafts.length === 2")
+        expect(self.button("Apply changes")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("[window.staleLevel, state.preview.left.width, writes]"), [False, 6, []])
+
+    def test_independent_draft_discard_and_failed_apply(self):
+        self.in_preview()
+        self.boundary("Left").press("Home")
+        self.page.wait_for_function("state.preview?.left.width === 6")
+        self.assertEqual(self.page.evaluate("state.preview.right"), self.page.evaluate("state.settings.right"))
+        self.assertEqual(self.page.evaluate("state.settings.left.width"), 12)
+        expect(self.button("Live")).to_be_disabled()
+        self.button("Discard").click()
+        expect(self.button("Live")).to_be_enabled()
+        self.assertIsNone(self.page.evaluate("state.preview"))
+        self.assertEqual(self.page.evaluate("writes"), [])
+        self.boundary("Right").press("End")
+        self.page.evaluate("window.failSave = true")
+        self.button("Apply changes").click()
+        expect(self.page.locator("footer .note")).to_contain_text("Could not save settings")
+        self.assertEqual(self.page.evaluate("state.settings.right.width"), 12)
+        self.assertEqual(self.page.evaluate("state.preview.right.width"), 22)
+        self.page.evaluate("window.failSave = false")
+        self.button("Apply changes").click()
+        expect(self.button("Live")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("state.settings.right.width"), 22)
+        self.assertEqual(self.page.evaluate("writes.map(w => w[0])"), ["save_settings", "save_settings"])
+        self.assertIsNone(self.page.evaluate("state.preview"))
+
+    def test_live_keeps_applied_rails_and_mappings_until_save(self):
+        self.open_desktop()
+        self.boundary("Left").press("End")
+        self.button("Swap actions").click()
+        expect(self.page.locator("footer .note")).to_contain_text("Live uses saved settings")
+        expect(self.levels).to_have_text(["70%", "40%"])
+        expect(self.page.locator(".channel.left select")).to_have_value("volume")
+        self.assertEqual(self.page.evaluate("[writes, drafts]"), [[], []])
+        self.button("Preview").click()
+        self.page.wait_for_function("state.preview?.left.width === 22")
+        expect(self.levels).to_have_text(["40%", "70%"])
+        self.button("Apply changes").click()
+        expect(self.button("Live")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("state.settings.left.action"), "volume")
+        self.assertEqual(self.page.evaluate("state.settings.right.width"), 12)
+        self.assertEqual(self.page.evaluate("writes.map(w => w[0])"), ["set_live", "save_settings"])
+
+    def test_discard_wins_against_a_delayed_preview_and_newer_edits(self):
+        self.in_preview()
+        self.page.evaluate("""() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = (cmd, args) => {
+            if (cmd !== 'preview_settings' || window.finishDraft) return invoke(cmd, args);
+            return new Promise(resolve => {
+              window.finishDraft = () => resolve(invoke(cmd, args));
+            });
+          };
+        }""")
+        self.boundary("Left").press("Home")
+        self.page.wait_for_function("!!window.finishDraft")
+        self.boundary("Right").press("End")
+        expect(self.button("Apply changes")).to_be_disabled()
+        self.button("Discard").click()
+        expect(self.button("Live")).to_be_disabled()
+        self.page.evaluate("window.finishDraft()")
+        expect(self.button("Live")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("drafts.map(d => d?.left.width ?? null)"), [6, None])
+        self.assertEqual(self.page.evaluate("[state.preview, writes]"), [None, []])
+
+    def test_failed_preview_can_retry_without_saving(self):
+        self.in_preview()
+        self.page.evaluate("window.failPreview = true")
+        self.boundary("Left").press("End")
+        expect(self.button("Retry")).to_be_enabled()
+        expect(self.button("Apply changes")).to_be_disabled()
+        expect(self.boundary("Left")).to_have_attribute("aria-valuenow", "22")
+        self.assertIsNone(self.page.evaluate("state.preview"))
+        self.page.evaluate("window.failPreview = false")
+        self.button("Retry").click()
+        expect(self.button("Apply changes")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("state.preview.left.width"), 22)
+        self.assertEqual(self.page.evaluate("writes"), [])
+
+    def test_retry_preview_inside_preferences_preserves_draft_until_apply(self):
+        self.in_preview()
+        self.button("Windows settings").click()
+        dialog = self.page.locator("dialog.preferences")
+        apply = dialog.get_by_role("button", name="Apply changes")
+        retry = dialog.get_by_role("button", name="Retry", exact=True)
+        self.page.evaluate("window.failPreview = true")
+        dialog.get_by_role("slider", name="Pause after typing").press("End")
+        expect(dialog.locator("[role=alert]")).to_contain_text("Retry")
+        expect(apply).to_be_disabled()
+        expect(retry).to_be_enabled()
+        # Hold the retry response to verify that clicking Retry alone cannot enable Apply.
+        self.page.evaluate("""() => {
+          window.failPreview = false;
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = (cmd, args) => {
+            if (cmd !== 'preview_settings') return invoke(cmd, args);
+            return new Promise(resolve => {
+              window.finishRetry = () => resolve(invoke(cmd, args));
+            });
+          };
+        }""")
+        retry.click()
+        self.page.wait_for_function("!!window.finishRetry")
+        expect(apply).to_be_disabled()
+        self.page.evaluate("window.finishRetry()")
+        expect(dialog).to_be_visible()
+        expect(apply).to_be_enabled()
+        expect(retry).to_have_count(0)
+        expect(dialog.locator("[role=alert]")).to_have_count(0)
+        self.assertEqual(self.page.evaluate("drafts.map(d => d.typing_ms)"), [1500, 1500])
+        self.assertEqual(self.page.evaluate("[state.settings.typing_ms, writes]"), [0, []])
+        apply.click()
+        expect(dialog).not_to_be_visible()
+        self.assertEqual(self.page.evaluate("writes.map(w => w[0])"), ["save_settings"])
+        self.assertEqual(self.page.evaluate("state.settings.typing_ms"), 1500)
+
+    def test_keyboard_link_and_apply_at_minimum_size_and_high_dpi(self):
+        for scale in [1, 1.5]:
+            with self.subTest(scale=scale):
+                self.in_preview(scale)
+                # Navigate from the start without pointing at a control.
+                def tab_to(target):
+                    for _ in range(28):
+                        if target.evaluate("el => el === document.activeElement"):
+                            return
+                        self.page.keyboard.press("Tab")
+                    self.fail("Could not reach " + str(target))
+
+                tab_to(self.boundary("Right"))
+                self.page.keyboard.press("ArrowLeft")
+                expect(self.boundary("Right")).to_have_attribute("aria-valuenow", "13")
+                tab_to(self.button("Link from right"))
+                self.page.keyboard.press("Space")
+                expect(self.boundary("Left")).to_have_attribute("aria-valuenow", "13")
+                tab_to(self.page.get_by_role("slider", name="right sensitivity"))
+                self.page.keyboard.press("End")
+                self.page.keyboard.press("Tab")
+                self.page.keyboard.press("Space")
+                expect(self.button("Apply changes")).to_be_enabled()
+                tab_to(self.button("Apply changes"))
+                self.page.keyboard.press("Enter")
+                expect(self.button("Live")).to_be_enabled()
+                for side in ["left", "right"]:
+                    value = self.page.evaluate("s => state.settings[s]", side)
+                    self.assertEqual((value["width"], value["sensitivity"], value["reverse"]), (13, 5, True))
+                self.assertEqual(self.page.evaluate("writes.length"), 1)
+                self.assertEqual(self.page.evaluate("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]"),
+                                 [640, 490])
+
+    def test_drag_both_boundaries_and_cancel_with_escape(self):
+        self.in_preview()
+        pad = self.page.locator(".pad").bounding_box()
+        mouse = self.page.mouse
+        for side, target in [("Left", 6), ("Right", 22)]:
+            handle = self.boundary(side)
+            start = handle.bounding_box()
+            pos = target if side == "Left" else 100 - target
+            x = pad["x"] + pad["width"] * pos / 100
+            y = pad["y"] + pad["height"] / 2
+            mouse.move(start["x"] + start["width"]/2, y)
+            mouse.down()
+            mouse.move(x, y)
+            mouse.up()
+            expect(handle).to_have_attribute("aria-valuenow", str(target))
+            rail = self.page.locator(".rail." + side.lower()).bounding_box()
+            self.assertAlmostEqual(rail["width"] / pad["width"], target / 100, delta=.001)
+        expect(self.button("Apply changes")).to_be_enabled()
+        mouse.down()
+        mouse.move(x + pad["width"] * .1, y)
+        expect(self.boundary("Right")).to_have_attribute("aria-valuenow", "12")
+        self.page.keyboard.press("Escape")
+        mouse.up()
+        expect(self.boundary("Right")).to_have_attribute("aria-valuenow", "22")
+        self.page.wait_for_function("state.preview?.right.width === 22")
+        self.assertEqual(self.page.evaluate("writes"), [])
 
     def test_levels_and_contacts_recover_without_sending_commands(self):
         self.open_desktop()

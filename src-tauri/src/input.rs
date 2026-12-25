@@ -344,7 +344,7 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
                     let mut runtime = state.lock().unwrap();
                     let now = Instant::now();
                     runtime.poll(now);
-                    (runtime.view.settings, runtime.view.live, runtime.indicator(now))
+                    (runtime.gesture_settings(), runtime.view.live, runtime.indicator(now))
                 };
                 if let Some(hud) = &mut hud { hud.update(indicator); }
                 let need_keys = !Signals::paused(epoch) && (settings.typing_ms > 0 || (live && settings.hold));

@@ -1,4 +1,4 @@
-use crate::gesture::Settings;
+use crate::gesture::{Action, EdgeSettings, Settings};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::{self, ErrorKind, Write}, path::{Path, PathBuf}, sync::Mutex};
@@ -72,23 +72,70 @@ fn create_backup(path: &Path, original: &[u8], write: impl FnOnce(&mut fs::File)
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
+struct Record<T> {
     version: u8,
-    settings: Settings,
+    settings: T,
     live: bool,
 }
 
-fn decode(bytes: &[u8]) -> Option<(Settings, bool)> {
-    if let Ok(record) = serde_json::from_slice::<Record>(bytes) {
-        let settings = record.settings;
-        return (record.version == 2 && settings.valid())
-            .then_some((settings, settings.remember_live && record.live));
+// Both old formats had exactly one tuning. A flat v0.1 file had only the
+// first five fields. Version 2 added the Windows preferences and a wrapper.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedSettings {
+    left: Action,
+    right: Action,
+    width: u8,
+    sensitivity: u8,
+    reverse: bool,
+    #[serde(default)]
+    startup: bool,
+    #[serde(default)]
+    remember_live: bool,
+    #[serde(default = "indicator_default")]
+    indicator: bool,
+    #[serde(default)]
+    typing_ms: u16,
+    #[serde(default)]
+    hold: bool,
+}
+
+fn indicator_default() -> bool { true }
+
+impl From<SharedSettings> for Settings {
+    fn from(old: SharedSettings) -> Self {
+        let side = |action| EdgeSettings {
+            action, width: old.width, sensitivity: old.sensitivity, reverse: old.reverse,
+        };
+        Self {
+            left: side(old.left), right: side(old.right), linked: true,
+            startup: old.startup, remember_live: old.remember_live, indicator: old.indicator,
+            typing_ms: old.typing_ms, hold: old.hold,
+        }
     }
-    // The legacy file was a flat, five-field object. It cannot opt into Live.
+}
+
+fn decode(bytes: &[u8]) -> Option<(Settings, bool)> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    if value.as_object()?.len() != 5 { return None; }
-    let settings = serde_json::from_value::<Settings>(value).ok()?;
-    settings.valid().then_some((settings, false))
+    let object = value.as_object()?;
+    // Deserialize the original bytes so duplicate fields are rejected too.
+    let (settings, live) = match object.get("version") {
+        None if object.len() == 5 => {
+            let old = serde_json::from_slice::<SharedSettings>(bytes).ok()?;
+            (Settings::from(old), false)
+        }
+        Some(version) if version.as_u64() == Some(2) && value["settings"].is_object() => {
+            let record = serde_json::from_slice::<Record<SharedSettings>>(bytes).ok()?;
+            (Settings::from(record.settings), record.live)
+        }
+        Some(version) if version.as_u64() == Some(3) && value["settings"].is_object()
+            && value["settings"]["left"].is_object() && value["settings"]["right"].is_object() => {
+            let record = serde_json::from_slice::<Record<Settings>>(bytes).ok()?;
+            (record.settings, record.live)
+        }
+        _ => return None,
+    };
+    settings.valid().then_some((settings, settings.remember_live && live))
 }
 
 impl Config {
@@ -110,7 +157,7 @@ impl Config {
         if prior.is_none() && !recover {
             return Err("Settings changed on disk. Restart Gliscor to review them.".into());
         }
-        let record = Record { version: 2, settings, live: settings.remember_live && live };
+        let record = Record { version: 3, settings, live: settings.remember_live && live };
         let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
         let path = &self.path;
         let parent = path.parent().ok_or("Cannot locate the settings directory.")?;
@@ -219,10 +266,89 @@ mod tests {
         let old = br#"{"left":"off","right":"volume","width":9,"sensitivity":5,"reverse":true}"#;
         let (s, live) = decode(old).unwrap();
         assert!(!live && !s.remember_live && !s.startup && !s.hold);
-        assert_eq!((s.width, s.sensitivity, s.reverse, s.typing_ms), (9, 5, true, 0));
+        assert_eq!(s.left, EdgeSettings { action: Action::Off, width: 9, sensitivity: 5, reverse: true });
+        assert_eq!(s.right, EdgeSettings { action: Action::Volume, ..s.left });
+        assert!(s.linked);
+        assert_eq!(s.typing_ms, 0);
         assert!(s.indicator);
         for raw in ["", "null", "{}", "[]", "invalid"] {
             assert!(decode(raw.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn upgrading_shared_settings_is_read_only_until_explicit_save() {
+        let root = std::env::temp_dir().join(format!("gliscor-migration-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let config = Config::new(root.join("settings.json"));
+        assert_eq!(config.load(), Some((Settings::default(), false)));
+        assert!(!config.path.exists());
+        let flat = r#"{"left":"off","right":"off","width":6,"sensitivity":1,"reverse":true}"#;
+        let v2 = r#"{"version":2,"live":true,"settings":{
+            "left":"brightness","right":"brightness","width":22,"sensitivity":5,"reverse":true,
+            "indicator":false,"remember_live":true,"hold":true,"startup":true,"typing_ms":700}}"#;
+        for (text, action, width, speed, remembered) in [
+            (flat, Action::Off, 6, 1, false), (v2, Action::Brightness, 22, 5, true),
+        ] {
+            fs::write(&config.path, text).unwrap();
+            let (mut settings, live) = config.load().unwrap();
+            assert_eq!(settings.left, EdgeSettings { action, width, sensitivity: speed, reverse: true });
+            assert_eq!(settings.left, settings.right);
+            assert!(settings.linked);
+            assert_eq!(live, remembered);
+            assert_eq!(settings.indicator, !remembered);
+            assert_eq!(settings.startup, remembered);
+            assert_eq!(settings.hold, remembered);
+            assert_eq!(settings.typing_ms, if remembered { 700 } else { 0 });
+            assert_eq!(fs::read(&config.path).unwrap(), text.as_bytes());
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+            settings.linked = false;
+            settings.left.width = 11;
+            config.save(settings, live, false).unwrap();
+            let saved = fs::read(&config.path).unwrap();
+            assert_eq!(serde_json::from_slice::<Record<Settings>>(&saved).unwrap().version, 3);
+            assert_eq!(config.load(), Some((settings, live)));
+            assert_eq!(fs::read(&config.path).unwrap(), saved);
+        }
+        fs::remove_file(config.path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn reject_bad_versions_missing_or_invalid_edges_and_inconsistent_links() {
+        let record = Record { version: 3, settings: Settings::default(), live: true };
+        let source = serde_json::to_value(record).unwrap();
+        let rejected = |value: serde_json::Value| {
+            assert!(decode(&serde_json::to_vec(&value).unwrap()).is_none(), "{value}");
+        };
+        for version in [0, 1, 2, 4, 255] {
+            let mut value = source.clone();
+            value["version"] = version.into();
+            rejected(value);
+        }
+        for side in ["left", "right"] {
+            for field in ["action", "width", "sensitivity", "reverse"] {
+                let mut value = source.clone();
+                value["settings"][side].as_object_mut().unwrap().remove(field);
+                rejected(value);
+            }
+            for (field, bad) in [("width", 5), ("width", 23), ("sensitivity", 0), ("sensitivity", 6)] {
+                let mut value = source.clone();
+                value["settings"][side][field] = bad.into();
+                rejected(value);
+            }
+            let mut value = source.clone();
+            value["settings"][side] = serde_json::Value::Null;
+            rejected(value);
+            let mut value = source.clone();
+            value["settings"]["linked"] = true.into();
+            value["settings"][side]["width"] = 8.into();
+            rejected(value);
+        }
+        for field in ["linked", "left", "right", "remember_live", "startup", "typing_ms", "hold", "indicator"] {
+            let mut value = source.clone();
+            value["settings"].as_object_mut().unwrap().remove(field);
+            rejected(value);
         }
     }
 
@@ -232,10 +358,10 @@ mod tests {
             for live in [false, true] {
                 for startup in [false, true] {
                     let settings = Settings { remember_live, startup, ..Settings::default() };
-                    let mut record = Record { version: 2, settings, live };
+                    let mut record = Record { version: 3, settings, live };
                     let bytes = serde_json::to_vec(&record).unwrap();
                     assert_eq!(decode(&bytes), Some((settings, remember_live && live)));
-                    record.version = 3;
+                    record.version = 4;
                     assert!(decode(&serde_json::to_vec(&record).unwrap()).is_none());
                 }
             }

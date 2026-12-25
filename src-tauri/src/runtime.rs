@@ -15,6 +15,7 @@ const INPUT_TIMEOUT: Duration = Duration::from_millis(250);
 #[derive(Clone, Serialize)]
 pub struct Snapshot {
     pub settings: Settings,
+    pub preview: Option<Settings>,
     pub live: bool,
     pub status: &'static str,
     pub touches: Vec<Touch>,
@@ -31,7 +32,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
-            settings: Settings::default(), live: false, status: "Waiting for touch",
+            settings: Settings::default(), preview: None, live: false, status: "Waiting for touch",
             touches: vec![], edge: None, volume: Some(50), brightness: Some(50), error: None,
             muted: false, hold_available: false, recovery: false, reading: false,
         }
@@ -105,12 +106,16 @@ impl Runtime {
     }
 
     pub fn key(&mut self, escape: bool, timestamp: u32) {
-        if self.view.settings.typing_ms > 0 {
+        if self.gesture_settings().typing_ms > 0 {
             self.last_key = Some(timestamp);
         }
         if escape && self.gesture.edge().is_some() {
             self.cancel(true);
         }
+    }
+
+    pub fn gesture_settings(&self) -> Settings {
+        self.view.preview.unwrap_or(self.view.settings)
     }
 
     pub fn indicator(&self, now: Instant) -> Option<Indicator> {
@@ -119,8 +124,24 @@ impl Runtime {
             now.duration_since(shown) < Duration::from_millis(1200)).then_some(value)
     }
 
+    // The tray, startup and output workers always consult the applied settings.
+    // Only the Preview recognizer can use the uncommitted edges.
+    pub fn preview_settings(&mut self, draft: Option<Settings>) -> Result<(), &'static str> {
+        if self.view.live { return Err("Switch to Preview before testing a draft."); }
+        if draft.is_some_and(|s| !s.valid()) { return Err("Gesture settings are out of range."); }
+        let old = self.gesture_settings();
+        let new = draft.unwrap_or(self.view.settings);
+        if (old.left, old.right) != (new.left, new.right) {
+            self.cancel(!matches!(self.gesture, Gesture::Idle));
+        }
+        if new.typing_ms == 0 { self.last_key = None; }
+        self.view.preview = draft;
+        Ok(())
+    }
+
     pub fn configure(&mut self, settings: Settings, live: bool) {
         self.cancel(!matches!(self.gesture, Gesture::Idle));
+        self.view.preview = None;
         if live != self.view.live {
             self.view.volume = (!live).then_some(50);
             self.view.brightness = (!live).then_some(50);
@@ -168,11 +189,12 @@ impl Runtime {
         self.view.status = "Touchpad connected";
         self.last_report = (!frame.touches.is_empty()).then_some(now);
         // Both times come from MSG.time. Delivery deadlines use processing time.
-        if matches!(self.gesture, Gesture::Idle) && !frame.touches.is_empty() &&
-            self.last_key.is_some_and(|t| timestamp.wrapping_sub(t) < u32::from(self.view.settings.typing_ms)) {
+        let settings = self.gesture_settings();
+        let typing = self.last_key.is_some_and(|t| timestamp.wrapping_sub(t) < u32::from(settings.typing_ms));
+        if matches!(self.gesture, Gesture::Idle) && !frame.touches.is_empty() && typing {
             self.gesture = Gesture::Ignored(Cancel::Typing);
         }
-        let change = self.gesture.advance(&frame, self.view.settings);
+        let change = self.gesture.advance(&frame, settings);
         self.view.touches = frame.touches;
         self.view.edge = self.gesture.edge();
         match self.gesture {

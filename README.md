@@ -15,7 +15,13 @@ Quit Glider before opening Gliscor. The two names share the same settings folder
 
 ## Customize
 
-Choose Volume, Brightness or Disabled on each edge. Change the shared width (6–22% per side), sensitivity or direction, then select **Apply changes**. Gliscor keeps settings in `%APPDATA%\dev.harshitthek.glider\settings.json`. Existing v0.1 settings load in Preview. If the file is unreadable or newer than this version, Gliscor stays in Preview and offers to back it up before replacement.
+Choose Volume, Brightness or Disabled for each edge. Select **Left** or **Right** to adjust that side’s width (6–22%), sensitivity and direction. Drag a boundary on the pad or focus it with Tab and use the arrow keys. Home and End set the narrowest and widest strips. Esc cancels a drag.
+
+**Link from left** copies the left edge’s tuning to the right. Select the right side to copy in the opposite direction. While linked, either side changes both. Select **Linked** to adjust the sides separately. **Swap actions** leaves the widths, speeds and directions in place.
+
+**Preview** lets you try unsaved edits. **Live** keeps using the applied settings, shown by the meters and shaded strips. A handle shows the proposed width. Choose **Apply changes** to save or **Discard** to return to the applied settings before switching from Preview to Live.
+
+Gliscor keeps settings in `%APPDATA%\dev.harshitthek.glider\settings.json`. Existing v0.1 and v0.2 settings open with tuning linked. Loading leaves the file untouched. The next save writes version 3, which older builds cannot read. Keep a copy of the old file if you plan to switch back. An unreadable or newer file starts Gliscor in Preview with an option to back up the file before replacing it.
 
 The touchpad reader runs in the background while the app is open. It processes contact positions in memory. A swipe starting in the middle stays a pointer gesture. A click, a rejected touch, or an additional finger cancels the gesture until all fingers lift. If the session locks, the computer sleeps, a device changes or touch reports stop for 250 ms, lift all fingers before trying again. A device call Windows has already accepted may still finish.
 
@@ -46,7 +52,7 @@ npm run build
 npm run dev
 ```
 
-After `npm run build`, run `python -B tests-web/desktop_ui.py` on a machine with Python Playwright and Microsoft Edge. These optional tests load the local bundle in headless Edge and simulate Tauri replies. They exercise the controls without changing Windows settings.
+After `npm run build`, run `python -B tests-web/desktop_ui.py` on a machine with Python Playwright and Microsoft Edge. The Windows workflow runs the same suite against the production bundle in headless Edge. The tests simulate Tauri replies and exercise the controls without changing Windows settings.
 
 Pull requests and pushes to main run workflow lint, version checks, frontend tests and a production web build before the Windows job. Windows builds from the committed Cargo lockfile, runs Clippy and executes the Rust tests. Pushes to main and manual runs also check the executable version and upload the portable ZIP.
 
