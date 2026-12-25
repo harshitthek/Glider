@@ -108,7 +108,7 @@ impl From<SharedSettings> for Settings {
             action, width: old.width, sensitivity: old.sensitivity, reverse: old.reverse,
         };
         Self {
-            left: side(old.left), right: side(old.right), linked: true,
+            left: side(old.left), right: side(old.right), linked: true, zones: Default::default(),
             startup: old.startup, remember_live: old.remember_live, indicator: old.indicator,
             typing_ms: old.typing_ms, hold: old.hold,
         }
@@ -128,8 +128,10 @@ fn decode(bytes: &[u8]) -> Option<(Settings, bool)> {
             let record = serde_json::from_slice::<Record<SharedSettings>>(bytes).ok()?;
             (Settings::from(record.settings), record.live)
         }
-        Some(version) if version.as_u64() == Some(3) && value["settings"].is_object()
+        Some(version) if matches!(version.as_u64(), Some(3 | 4)) && value["settings"].is_object()
             && value["settings"]["left"].is_object() && value["settings"]["right"].is_object() => {
+            let has_zones = value["settings"].get("zones").is_some();
+            if has_zones != (version.as_u64() == Some(4)) { return None; }
             let record = serde_json::from_slice::<Record<Settings>>(bytes).ok()?;
             (record.settings, record.live)
         }
@@ -157,7 +159,8 @@ impl Config {
         if prior.is_none() && !recover {
             return Err("Settings changed on disk. Restart Gliscor to review them.".into());
         }
-        let record = Record { version: 3, settings, live: settings.remember_live && live };
+        let version = if settings.zones.is_empty() { 3 } else { 4 };
+        let record = Record { version, settings, live: settings.remember_live && live };
         let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
         let path = &self.path;
         let parent = path.parent().ok_or("Cannot locate the settings directory.")?;
@@ -312,6 +315,35 @@ mod tests {
         }
         fs::remove_file(config.path).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn zone_settings_round_trip_and_reject_incomplete_or_unsupported_shortcuts() {
+        use crate::gesture::zones::{Binding, Media, Shortcut, Zones};
+        let shortcut = Shortcut { ctrl: true, shift: false, alt: false, key: b'K' };
+        let zones = Zones {
+            top: Binding::Shortcut { shortcut }, bottom: Binding::Media(Media::Seek),
+            ..Zones::default()
+        };
+        let settings = Settings { zones, remember_live: true, ..Settings::default() };
+        let record = Record { version: 4, settings, live: true };
+        let bytes = serde_json::to_vec(&record).unwrap();
+        assert_eq!(decode(&bytes), Some((settings, true)));
+        let mut value = serde_json::to_value(record).unwrap();
+        value["version"] = 3.into();
+        assert!(decode(&serde_json::to_vec(&value).unwrap()).is_none());
+        value["version"] = 4.into();
+        for invalid in [
+            serde_json::Value::Null, serde_json::json!({}), serde_json::json!(""),
+            serde_json::json!({"key":75,"ctrl":true}),
+            serde_json::json!(Shortcut { key: 0, ..shortcut }),
+            serde_json::json!(Shortcut { ctrl: false, ..shortcut }),
+            serde_json::json!(Shortcut { alt: true, ..shortcut }),
+            serde_json::json!(Shortcut { ctrl: false, alt: true, key: 0x73, ..shortcut }),
+        ] {
+            value["settings"]["zones"]["top"]["shortcut"] = invalid;
+            assert!(decode(&serde_json::to_vec(&value).unwrap()).is_none());
+        }
     }
 
     #[test]

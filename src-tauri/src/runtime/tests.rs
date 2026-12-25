@@ -1,4 +1,5 @@
 use super::*;
+use crate::gesture::zones::{Binding, Command, CornerKind, Media, MediaPreview};
 use crate::lifecycle::Event;
 
 fn at(ms: u64) -> Duration {
@@ -17,7 +18,7 @@ fn zone_edits_require_lift_and_keep_the_edge_draft_without_dispatching() {
     draft.right.width = 22;
     draft.right.reverse = true;
     state.preview_settings(Some(draft)).unwrap();
-    let mut options = Zones { top: Action::Volume, lower_right: Action::Volume, ..Zones::default() };
+    let mut options = Zones { top: Binding::Level(Action::Volume), lower_right: Action::Volume, ..Zones::default() };
     state.request_zones(Some(options), 0, 1000, 0, true).unwrap();
     assert!(state.preview_settings(None).is_err());
     assert!(state.calibrate(Some(Edge::Left)).is_err());
@@ -25,7 +26,7 @@ fn zone_edits_require_lift_and_keep_the_edge_draft_without_dispatching() {
         assert!(!state.receive(Ok(touch(x, 0.03)), now));
     }
     assert_eq!(state.view.volume, Some(60));
-    options.top = Action::Brightness;
+    options.top = Binding::Level(Action::Brightness);
     state.request_zones(Some(options), 1, 1000, 1, true).unwrap();
     assert!(state.view.zones.as_ref().unwrap().active.is_none());
     for frame in [touch(0.44, 0.03), touch(0.63, 0.03), Frame::default()] {
@@ -54,7 +55,7 @@ fn reloading_settings_discards_the_zone_map_and_restores_two_vertical_sides() {
     let now = Instant::now();
     let saved = Settings::default();
     let options = Zones {
-        top: Action::Volume, bottom: Action::Brightness,
+        top: Binding::Level(Action::Volume), bottom: Binding::Level(Action::Brightness),
         lower_left: Action::Brightness, lower_right: Action::Volume, corners: true,
     };
     state.request_zones(Some(options), 0, 1000, 0, true).unwrap();
@@ -83,7 +84,7 @@ fn reloading_settings_discards_the_zone_map_and_restores_two_vertical_sides() {
 #[test]
 fn zones_reject_stale_unfocused_calibrating_and_live_requests() {
     let mut state = Runtime::default();
-    let zones = Some(Zones { bottom: Action::Brightness, ..Zones::default() });
+    let zones = Some(Zones { bottom: Binding::Level(Action::Brightness), ..Zones::default() });
     assert!(state.request_zones(zones, 0, 1000, 1000, true).is_err());
     assert!(state.request_zones(zones, 0, 1000, 1, false).is_err());
     state.calibrate(Some(Edge::Left)).unwrap();
@@ -108,7 +109,7 @@ fn changing_touchpads_mid_zone_requires_lift_even_with_the_same_contact_id() {
     let now = Instant::now();
     for x in [0.04, 0.4] {
         let mut state = Runtime::default();
-        let options = Zones { top: Action::Volume, corners: true, ..Zones::default() };
+        let options = Zones { top: Binding::Level(Action::Volume), corners: true, ..Zones::default() };
         state.request_zones(Some(options), 0, 1000, 0, true).unwrap();
         for (source, ms, frame) in [
             (1, 0, touch(x, 0.04)), (2, 50, touch(x + 0.16, 0.04)), (2, 80, Frame::default()),
@@ -127,11 +128,49 @@ fn changing_touchpads_mid_zone_requires_lift_even_with_the_same_contact_id() {
 }
 
 #[test]
+fn media_preview_cancels_on_interruption_and_never_reaches_system_controls() {
+    let now = Instant::now();
+    for stop in ["click", "split", "timeout", "focus", "escape", "edit"] {
+        let mut state = Runtime::default();
+        let options = Zones { top: Binding::Media(Media::Tracks), corners: true, ..Zones::default() };
+        state.request_zones(Some(options), 0, 1000, 0, true).unwrap();
+        for (ms, x) in [(0, 0.03), (40, 0.35)] {
+            let frame = touch(x, 0.04);
+            assert!(!state.receive_report(Some(frame), 0, ms, now + at(u64::from(ms))));
+            assert!(state.delivery.next(now + at(u64::from(ms))).is_none());
+        }
+        let map = state.view.zones.as_ref().unwrap();
+        assert_eq!(map.media, Some(MediaPreview { command: Command::Next, count: 2 }));
+        assert!(map.corner.is_none());
+        match stop {
+            "click" => {
+                let click = Frame { blocked: true, ..touch(0.60, 0.04) };
+                assert!(!state.receive_report(Some(click), 0, 60, now + at(60)));
+            }
+            "split" => assert!(!state.receive_report(None, 0, 60, now + at(60))),
+            "timeout" => state.input_tick(now + at(290), 290),
+            "focus" => state.lost_focus(),
+            "escape" => state.key(true, 60),
+            _ => state.request_zones(Some(options), 1, 1000, 60, true).unwrap(),
+        }
+        assert_eq!(state.view.zones.is_none(), stop == "focus");
+        assert!(state.view.zones.as_ref().and_then(|map| map.media).is_none());
+        for frame in [touch(0.80, 0.04), Frame::default()] {
+            assert!(!state.receive_report(Some(frame), 0, 300, now + at(300)));
+            assert!(state.view.zones.as_ref().and_then(|map| map.media).is_none());
+        }
+        assert_eq!((state.view.volume, state.view.brightness, state.view.muted), (Some(50), Some(50), false));
+        assert!(state.delivery.next(now + at(300)).is_none());
+        assert!(state.indicator(now + at(300)).is_none());
+    }
+}
+
+#[test]
 fn timer_resolves_a_hold_once_between_reports_but_never_after_input_expires() {
     let now = Instant::now();
     for fresh in [false, true] {
         let mut state = Runtime::default();
-        let zones = Zones { top: Action::Volume, corners: true, ..Zones::default() };
+        let zones = Zones { top: Binding::Level(Action::Volume), corners: true, ..Zones::default() };
         state.request_zones(Some(zones), 0, 1000, 0, true).unwrap();
         for ms in [0, 200, if fresh { 400 } else { 250 }] {
             assert!(!state.receive_report(Some(touch(0.96, 0.03)), 0, 10 + ms, now + at(u64::from(ms))));
@@ -141,11 +180,14 @@ fn timer_resolves_a_hold_once_between_reports_but_never_after_input_expires() {
             assert!(state.view.zones.as_ref().unwrap().corner.is_none());
         }
         state.input_tick(now + at(500), 510);
+        let media = state.view.zones.as_mut().unwrap().media.take();
+        assert_eq!(media, fresh.then_some(MediaPreview { command: Command::Mute, count: 1 }));
         let event = state.view.zones.as_mut().unwrap().corner.take();
-        assert_eq!(event.map(|e| e.kind), fresh.then_some("hold"));
+        assert_eq!(event.map(|e| e.kind), fresh.then_some(CornerKind::Hold));
         state.input_tick(now + at(550), 560);
         state.receive_report(Some(Frame::default()), 0, 580, now + at(570));
         assert!(state.view.zones.as_ref().unwrap().corner.is_none());
+        assert!(state.view.zones.as_ref().unwrap().media.is_none());
         assert!(state.delivery.next(now + at(570)).is_none());
     }
 }
@@ -157,7 +199,7 @@ fn queued_zone_input_checks_the_last_report_time_before_a_hold() {
     for gap in [249, 250, 500] {
         for timer in [false, true] {
             let mut state = Runtime::default();
-            let options = Zones { top: Action::Brightness, corners: true, ..Zones::default() };
+            let options = Zones { top: Binding::Level(Action::Brightness), corners: true, ..Zones::default() };
             state.request_zones(Some(options), 0, 1000, 0, true).unwrap();
             // Drain all queued messages at one processing instant, across tick rollover.
             for ms in [0, 150, 300] {
@@ -170,7 +212,7 @@ fn queued_zone_input_checks_the_last_report_time_before_a_hold() {
                 state.receive_report(Some(Frame::default()), 0, end, now);
             }
             let event = state.view.zones.as_ref().unwrap().corner;
-            assert_eq!(event.map(|e| e.kind), (gap < 250).then_some("hold"));
+            assert_eq!(event.map(|e| e.kind), (gap < 250).then_some(CornerKind::Hold));
             assert!(state.delivery.next(now).is_none());
         }
     }
@@ -181,7 +223,7 @@ fn a_late_timer_cannot_turn_a_hold_into_a_swipe() {
     let now = Instant::now();
     for motion in [499, 500, 501] {
         let mut state = Runtime::default();
-        let options = Zones { top: Action::Brightness, corners: true, ..Zones::default() };
+        let options = Zones { top: Binding::Level(Action::Brightness), corners: true, ..Zones::default() };
         state.request_zones(Some(options), 0, 1000, 0, true).unwrap();
         for ms in [0, 200, 400, 490] {
             state.receive_report(Some(touch(0.05, 0.05)), 0, ms, now + at(u64::from(ms)));
@@ -189,7 +231,7 @@ fn a_late_timer_cannot_turn_a_hold_into_a_swipe() {
         state.receive_report(Some(touch(0.21, 0.05)), 0, motion, now + at(u64::from(motion)));
         state.input_tick(now + at(510), 510);
         let event = state.view.zones.as_ref().unwrap().corner;
-        assert_eq!(event.map(|e| e.kind), (motion >= 500).then_some("hold"));
+        assert_eq!(event.map(|e| e.kind), (motion >= 500).then_some(CornerKind::Hold));
         assert_eq!(state.view.brightness, Some(if motion < 500 { 60 } else { 50 }));
     }
 }
@@ -200,7 +242,7 @@ fn escape_split_reports_and_timeouts_cancel_the_zone_until_lift() {
     for x in [0.03, 0.35] {
         for interruption in ["escape", "split", "timeout"] {
             let mut state = Runtime::default();
-            let options = Zones { top: Action::Brightness, corners: true, ..Zones::default() };
+            let options = Zones { top: Binding::Level(Action::Brightness), corners: true, ..Zones::default() };
             state.request_zones(Some(options), 0, 1000, 0, true).unwrap();
             state.receive_report(Some(touch(x, 0.05)), 0, 0, now);
             match interruption {

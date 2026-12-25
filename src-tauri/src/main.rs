@@ -81,6 +81,9 @@ fn save_settings(
     if previous.in_guide() { return Err("Close the guide before saving.".into()); }
     if previous.recovery && !recover { return Err("Confirm settings recovery first.".into()); }
     if !settings.valid() { return Err("Gesture settings are out of range.".into()); }
+    if !previous.can_save_zones(settings.zones) {
+        return Err("Preview the new zones before applying them.".into());
+    }
     if let Err(error) = sign_in.save(
         settings.startup, |enabled| startup(&program, enabled),
         || program.is_enabled().ok(),
@@ -146,7 +149,7 @@ fn zone_preview_blocks_live_and_survives_tray_pause_retries() {
         let mut guard = state.lock().unwrap();
         guard.configure(settings, false);
         let epoch = guard.view.preview_epoch;
-        let options = Zones { top: gesture::Action::Volume, ..Zones::default() };
+        let options = Zones { top: gesture::zones::Binding::Level(gesture::Action::Volume), ..Zones::default() };
         guard.request_zones(Some(options), epoch, 1000, 0, true).unwrap();
     }
     assert!(change_mode(&state, true, |_, _| panic!("must stay in Preview")).is_err());
@@ -158,7 +161,7 @@ fn zone_preview_blocks_live_and_survives_tray_pause_retries() {
     }).unwrap();
     assert_eq!(written, Some((settings, false)));
     assert!(!view.live && view.error.is_none());
-    assert_eq!(view.zones.unwrap().options.top, gesture::Action::Volume);
+    assert_eq!(view.zones.unwrap().options.top, gesture::zones::Binding::Level(gesture::Action::Volume));
 }
 
 #[test]
