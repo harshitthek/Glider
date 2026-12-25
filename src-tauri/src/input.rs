@@ -343,7 +343,7 @@ pub fn listen(state: Shared, wake: SyncSender<()>) -> windows::core::Result<()> 
                 let (settings, live, indicator) = {
                     let mut runtime = state.lock().unwrap();
                     let now = Instant::now();
-                    runtime.poll(now);
+                    runtime.input_tick(now, msg.time);
                     (runtime.gesture_settings(), runtime.view.live, runtime.indicator(now))
                 };
                 if let Some(hud) = &mut hud { hud.update(indicator); }

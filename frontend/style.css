@@ -193,10 +193,34 @@ option { background: #f6f6f3; color: #20211d }
 .guide small { display: block; margin-top: 3px; font-size: 13px; color: var(--sub) }
 .comparison span { display: inline-block; margin-right: 20px; font-weight: 600 }
 .guide b,.guide label { font-weight: 600 }
-.guide input { width: 67px; font: 16px var(--mono); margin-left: 10px; padding: 6px;
+.guide input[type=number] { width: 67px; font: 16px var(--mono); margin-left: 10px; padding: 6px;
   background: #fafaf6; border: 1px solid #8c8d84; border-radius: 6px; cursor: text }
 .guide input:invalid { border-color: #ab3800 }
 .calibrate { color: #993400 }
+.try-zones { margin-left: auto }
+.zone-map::before { content: ""; position: absolute; inset: 0;
+  background: radial-gradient(#ffffff25 .7px,transparent 1px) center/13px 13px }
+.zone { position: absolute; display: flex; align-items: center; justify-content: center;
+  background: #f5662429; box-shadow: inset 0 0 0 1px #f67f4777;
+  color: #ffae84; font: 600 13px/1 "Segoe UI",sans-serif }
+.zone.vertical { font: 19px/1 var(--mono); flex-direction: column; gap: 4px }
+.zone.off { color: #c4c5bd; background: #ffffff06; box-shadow: inset 0 0 0 1px #ffffff26 }
+button.zone:focus-visible,button.zone:hover { outline: 1px solid white; outline-offset: -2px }
+.zone.active { background: #ff6628; color: #241808; z-index: 1 }
+.zone-overlap { position: absolute; pointer-events: none;
+  background: repeating-linear-gradient(135deg,#ffac7a88 0 1px,transparent 1px 5px) }
+.zone-overlap.hit { background: var(--signal); box-shadow: inset 0 0 0 2px #ffb595 }
+.zone-map .contact { z-index: 2 }
+.zone-readout { position: absolute; inset: 15% 23%; display: grid; align-content: center;
+  text-align: center; gap: 8px; pointer-events: none }
+.zone-readout b { font: 600 clamp(17px,2.5vw,24px)/1.2 Bahnschrift,sans-serif }
+.zone-readout span { color: #cecec6; font-size: 13px }
+.zones .direction { grid-template-columns: auto auto; align-items: center; padding: 0; cursor: pointer }
+.zone-fields { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px }
+.zone-fields label { font-size: 13px }
+.zone-fields .assignment { margin-top: 4px; width: 100% }
+.zone-fields select { height: 34px }
+.zone-fields .assignment svg { top: 10px }
 .reset-edge { min-width: 28px }
 .tuning {
   display: grid; grid-template-columns: 1.15fr 1fr auto; align-items: center;
@@ -286,6 +310,8 @@ dialog p { line-height: 1.55 }
   .preferences small { margin-top: 1px; line-height: 1.25 }
 }
 @media (forced-colors: active) {
+  .zone { border: 1px solid ButtonText }
+  .zone.active,.zone-overlap.hit { border: 3px solid Highlight }
   .direction input,.quiet input { appearance: auto }
   .direction input::after { display: none }
 }
@@ -318,6 +344,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-sele
   footer { min-height: 50px; padding: 7px 0 }
 }
 @media (max-width: 620px) {
+  .zone-fields { grid-template-columns: repeat(2,minmax(0,1fr)) }
   main { max-width: 480px }
   header { gap: 10px; min-height: 68px }
   .status { display: none }
