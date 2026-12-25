@@ -21,7 +21,7 @@ window.state = {
     right: {action: 'volume', width: 12, sensitivity: 3, reverse: false},
     linked: false, startup: false, remember_live: false, indicator: true,
     hold: false, typing_ms: 0},
-  preview: null, calibration: null, calibration_epoch: 0, feedback: null,
+  preview: null, calibration: null, zones: null, preview_epoch: 0, feedback: null,
   status: 'Touchpad connected', live: true, reading: false, volume: 40,
   brightness: 70, muted: false, hold_available: false, recovery: false,
   touches: [], edge: null, error: null
@@ -33,15 +33,32 @@ window.__TAURI_INTERNALS__ = {invoke: async (cmd, args) => {
     if (window.offline) throw Error('Disconnected');
     return structuredClone(state);
   }
-  if (cmd === 'calibrate') {
+  if (cmd === 'calibrate' || cmd === 'preview_zones') {
     if (state.live) throw 'Already live';
-    if (args.epoch !== state.calibration_epoch || !(args.deadline > Date.now())) throw 'Expired request';
-    state.calibration_epoch++;
-    state.calibration = args.side ? {side: args.side, samples: [], message: null} : null;
+    if (args.epoch !== state.preview_epoch || !(args.deadline > Date.now())) throw 'Expired request';
+    if (cmd === 'calibrate') {
+      if (state.zones) throw 'Close the zone preview first';
+      state.calibration = args.side ? {side: args.side, samples: [], message: null} : null;
+    } else {
+      if (state.calibration) throw 'Finish calibration first';
+      const options = args.options;
+      const tuning = (state.preview || state.settings).right;
+      // A subset of the native map. Deliberately use a nonstandard height
+      // to catch a renderer that duplicates the recognizer's geometry.
+      state.zones = options && {options, active: null, corner: null, regions: [
+        {strip:'right', segment:'upper', axis:'vertical', tuning,
+         x:100-tuning.width, y:0, width:tuning.width, height:50},
+        {strip:'right', segment:'lower', axis:'vertical', tuning:{...tuning, action:options.lower_right},
+         x:100-tuning.width, y:50, width:tuning.width, height:50},
+        {strip:'top', segment:'whole', axis:'horizontal', tuning:{...tuning, action:options.top},
+         x:0, y:0, width:100, height:13}
+      ]};
+    }
+    state.preview_epoch++;
     state.feedback = null;
     return structuredClone(state);
   }
-  if (state.calibration) throw 'Finish calibration first';
+  if (state.calibration || state.zones) throw 'Close the guide first';
   if (cmd === 'preview_settings') {
     if (state.live) throw 'Already live';
     drafts.push(args.settings);
@@ -112,6 +129,165 @@ class DesktopUI(unittest.TestCase):
     def boundary(self, side):
         return self.page.get_by_role("slider", name=side + " boundary")
 
+    def test_extra_zones_stay_out_of_live_and_calibration(self):
+        self.open_desktop()
+        expect(self.button("Try zones")).to_have_count(0)
+        self.button("Preview").click()
+        self.button("Calibrate").click()
+        expect(self.button("Try zones")).to_have_count(0)
+        self.button("Cancel").click()
+        expect(self.button("Try zones")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("writes"), [["set_live", {"live": False}]])
+
+    def test_zone_map_draws_native_bounds_and_preserves_the_unsaved_edge_draft(self):
+        self.in_preview(1.5)
+        self.boundary("Right").press("End")
+        self.button("Try zones").click()
+        expect(self.button("Live")).to_be_disabled()
+        expect(self.button("Windows settings")).to_be_disabled()
+        expect(self.button("Apply changes")).to_have_count(0)
+        expect(self.button("Calibrate")).to_have_count(0)
+        self.assertEqual(self.page.evaluate("state.zones.options"), {
+            "top": "off", "bottom": "off", "lower_left": "off", "lower_right": "off", "corners": False,
+        })
+        corners = self.page.get_by_role("switch", name="Show corner taps and holds")
+        expect(corners).to_be_disabled()
+        expect(self.page.locator(".zone-overlap")).to_have_count(0)
+        top = self.page.get_by_role("combobox", name="Top", exact=True)
+        self.page.locator(".zone.horizontal").click()
+        expect(top).to_be_focused()
+        top.select_option("volume")
+        expect(corners).to_be_enabled()
+        expect(self.page.locator(".zone-overlap")).to_have_count(1)
+        self.assertEqual(self.page.locator(".zone-overlap").evaluate(
+            "el => [el.style.left, el.style.top, el.style.width, el.style.height]"), ["78%", "0%", "22%", "13%"])
+        expect(self.button("Top · Volume. Swipe right to increase. Edit top")).to_be_visible()
+        self.page.get_by_role("combobox", name="Lower right", exact=True).select_option("brightness")
+        corners.click()
+        expect(self.button("Done")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("state.zones.options"), {
+            "top": "volume", "bottom": "off", "lower_left": "off", "lower_right": "brightness", "corners": True,
+        })
+        self.assertEqual(self.page.locator(".zone.horizontal").evaluate("el => el.style.height"), "13%")
+        self.assertEqual(self.page.locator("button.zone.vertical").evaluate(
+            "el => [el.style.left, el.style.top, el.style.width, el.style.height]"), ["78%", "50%", "22%", "50%"])
+        self.page.evaluate("state.zones.active = 1")
+        expect(self.page.locator(".zone.active")).to_have_count(1)
+        expect(self.page.locator(".zone-readout")).to_contain_text("Lower right")
+        expect(self.page.locator(".channel.engaged h2")).to_have_text("Brightness")
+        self.page.evaluate("""() => {
+          state.zones.active = null;
+          state.zones.corner = {side:'right', end:'top', kind:'tap'};
+        }""")
+        expect(self.page.locator(".zone.active")).to_have_count(0)
+        expect(self.page.locator(".zone-overlap.hit")).to_have_count(1)
+        expect(self.page.locator(".zone-readout b")).to_have_text("Top right")
+        expect(self.page.locator(".zone-readout span")).to_have_text("Tap")
+        self.page.evaluate("state.zones.corner.kind = 'hold'")
+        expect(self.page.locator(".zone-readout span")).to_have_text("Hold")
+        self.assertEqual(self.page.evaluate("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]"),
+                         [640, 490])
+        self.button("Done").click()
+        expect(self.boundary("Right")).to_have_attribute("aria-valuenow", "22")
+        self.assertEqual(self.page.evaluate("[state.zones, state.preview.right.width, writes]"), [None, 22, []])
+        self.button("Try zones").click()
+        expect(self.button("Done")).to_be_enabled()
+        expect(top).to_have_value("off")
+        self.page.keyboard.press("Escape")
+        expect(self.boundary("Right")).to_have_attribute("aria-valuenow", "22")
+        self.button("Discard").click()
+        expect(self.button("Live")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("[state.preview, writes]"), [None, []])
+
+    def delay_zone_edits(self):
+        self.page.evaluate("""() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          window.closeEpochs = [];
+          bridge.invoke = (cmd, args) => {
+            if (cmd !== 'preview_zones') return invoke(cmd, args);
+            if (args.options === null) {
+              closeEpochs.push(args.epoch);
+              return invoke(cmd, args);
+            }
+            return new Promise(resolve => { window.releaseEdit = () => resolve(invoke(cmd, args)); });
+          };
+        }""")
+
+    def test_zone_controls_keep_keyboard_focus_after_a_delayed_edit(self):
+        self.in_preview()
+        self.button("Try zones").click()
+        expect(self.button("Done")).to_be_enabled()
+        self.delay_zone_edits()
+        top = self.page.get_by_role("combobox", name="Top", exact=True)
+        corners = self.page.get_by_role("switch", name="Show corner taps and holds")
+        for field, key in [(top, "ArrowDown"), (corners, "Space")]:
+            field.press(key)
+            expect(field).to_be_disabled()
+            self.page.evaluate("window.releaseEdit()")
+            expect(field).to_be_enabled()
+            expect(field).to_be_focused()
+
+    def test_escape_during_zone_edit_closes_once_with_the_updated_epoch(self):
+        self.in_preview()
+        self.boundary("Right").press("End")
+        self.button("Try zones").click()
+        expect(self.button("Done")).to_be_enabled()
+        self.delay_zone_edits()
+        epoch = self.page.evaluate("state.preview_epoch")
+        self.page.get_by_role("combobox", name="Top", exact=True).select_option("volume")
+        expect(self.button("Done")).to_be_disabled()
+        self.page.keyboard.press("Escape")
+        self.page.keyboard.press("Escape")
+        self.assertEqual(self.page.evaluate("closeEpochs"), [])
+        self.page.evaluate("window.releaseEdit()")
+        expect(self.button("Try zones")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("[closeEpochs, state.zones, state.preview.right.width, writes]"),
+                         [[epoch + 1], None, 22, []])
+
+    def test_forwarded_escape_from_open_zone_picker_leaves_guide_open(self):
+        self.in_preview()
+        self.button("Try zones").click()
+        expect(self.button("Done")).to_be_enabled()
+        top = self.page.get_by_role("combobox", name="Top", exact=True)
+        # Simulate a picker that forwards Escape to the webview before dismissing.
+        top.evaluate("""field => {
+          field.matches = selector => selector === ':open';
+          field.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+          delete field.matches;
+        }""")
+        self.assertIsNotNone(self.page.evaluate("state.zones"))
+        top.press("Escape")
+        expect(self.button("Try zones")).to_be_enabled()
+
+    def test_late_zone_update_cannot_reopen_the_guide_after_focus_loss(self):
+        self.in_preview()
+        self.button("Try zones").click()
+        expect(self.button("Done")).to_be_enabled()
+        self.page.evaluate("""() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          bridge.invoke = async (cmd, args) => {
+            const result = await invoke(cmd, args);
+            if (cmd !== 'preview_zones') return result;
+            state.zones = null;
+            state.preview_epoch++;
+            return new Promise(resolve => { window.releaseEdit = () => resolve(result); });
+          };
+        }""")
+        self.page.get_by_role("combobox", name="Top", exact=True).select_option("brightness")
+        expect(self.button("Try zones")).to_be_disabled()
+        self.page.evaluate("""() => {
+          window.reopened = false;
+          new MutationObserver(records => {
+            if (records.some(r => Array.from(r.addedNodes).some(n => n.matches?.('.zones'))))
+              window.reopened = true;
+          }).observe(document.querySelector('main'), {subtree:true, childList:true});
+          window.releaseEdit();
+        }""")
+        expect(self.button("Try zones")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("[window.reopened, state.zones, writes]"), [False, None, []])
+
     def test_calibration_ack_after_focus_loss_cannot_reopen_the_guide(self):
         self.in_preview()
         self.page.evaluate("""() => {
@@ -121,7 +297,7 @@ class DesktopUI(unittest.TestCase):
             const result = await invoke(cmd, args);
             if (cmd !== 'calibrate') return result;
             state.calibration = null;
-            state.calibration_epoch++;
+            state.preview_epoch++;
             state.brightness = 41;
             return new Promise(resolve => { window.releaseStart = () => resolve(result); });
           };
@@ -201,7 +377,7 @@ class DesktopUI(unittest.TestCase):
           bridge.invoke = async (cmd, args) => {
             const result = await invoke(cmd, args);
             if (cmd !== 'calibrate') return result;
-            state.calibration_epoch++;
+            state.preview_epoch++;
             state.brightness = 41;
             return new Promise(resolve => { window.releaseTry = () => resolve(result); });
           };

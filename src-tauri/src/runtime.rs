@@ -4,6 +4,7 @@ mod levels;
 
 use delivery::{Delivery, Ticket, WRITE_INTERVAL};
 use crate::gesture::{Action, Cancel, Edge, Frame, Gesture, Settings, Touch};
+use crate::gesture::zones::{ZonePreview, Zones};
 use crate::lifecycle::Signals;
 use crate::output::Outcome;
 use crate::input::hud::Indicator;
@@ -18,7 +19,8 @@ pub struct Snapshot {
     pub settings: Settings,
     pub preview: Option<Settings>,
     pub calibration: Option<calibration::Calibration>,
-    pub calibration_epoch: u64,
+    pub zones: Option<ZonePreview>,
+    pub preview_epoch: u64,
     pub feedback: Option<&'static str>,
     pub live: bool,
     pub status: &'static str,
@@ -36,7 +38,8 @@ pub struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
-            settings: Settings::default(), preview: None, calibration: None, calibration_epoch: 0, feedback: None,
+            settings: Settings::default(), preview: None, calibration: None, zones: None,
+            preview_epoch: 0, feedback: None,
             live: false, status: "Waiting for touch",
             touches: vec![], edge: None, volume: Some(50), brightness: Some(50), error: None,
             muted: false, hold_available: false, recovery: false, reading: false,
@@ -45,6 +48,10 @@ impl Default for Snapshot {
 }
 
 impl Snapshot {
+    pub fn in_guide(&self) -> bool {
+        self.calibration.is_some() || self.zones.is_some()
+    }
+
     fn level(&mut self, action: Action) -> &mut Option<i32> {
         match action {
             Action::Brightness => &mut self.brightness,
@@ -58,11 +65,12 @@ impl Snapshot {
 pub struct Runtime {
     pub view: Snapshot,
     gesture: Gesture,
+    zone_source: Option<usize>,
     delivery: Delivery,
     levels: levels::Monitor,
     pub signals: Arc<Signals>,
     epoch: u64,
-    last_report: Option<Instant>,
+    last_report: Option<(Instant, u32)>,
     last_key: Option<u32>,
     indicator: Option<(Instant, Indicator)>,
 }
@@ -71,6 +79,8 @@ pub type Shared = Arc<Mutex<Runtime>>;
 
 impl Runtime {
     fn cancel(&mut self, until_lift: bool) {
+        self.zone_source = None;
+        if let Some(zones) = &mut self.view.zones { zones.clear(); }
         if let Some(session) = &mut self.view.calibration {
             session.interrupt("Touch interrupted. Lift and try again.");
         }
@@ -105,7 +115,30 @@ impl Runtime {
     }
 
     fn timed_out(&self, now: Instant) -> bool {
-        self.last_report.is_some_and(|time| now.duration_since(time) >= INPUT_TIMEOUT)
+        self.last_report.is_some_and(|(time, _)| now.duration_since(time) >= INPUT_TIMEOUT)
+    }
+
+    fn expire_zone_input(&mut self, timestamp: u32) {
+        // A stalled message loop can deliver a whole queue in a few milliseconds.
+        // Check gaps on the same clock as corner holds, ignoring older timers.
+        if self.view.zones.is_none() { return; }
+        let Some((_, last)) = self.last_report else { return };
+        let gap = timestamp.wrapping_sub(last);
+        if gap <= i32::MAX as u32 && Duration::from_millis(u64::from(gap)) >= INPUT_TIMEOUT {
+            self.cancel(true);
+            self.view.status = "Lift to resume";
+        }
+    }
+
+    pub fn input_tick(&mut self, now: Instant, timestamp: u32) {
+        self.poll(now);
+        self.expire_zone_input(timestamp);
+        if let Some(map) = &mut self.view.zones {
+            if let Some(hold) = self.gesture.take_hold(timestamp) {
+                map.corner = Some(hold);
+                self.view.feedback = None;
+            }
+        }
     }
 
     pub fn holding(&self, now: Instant) -> bool {
@@ -118,7 +151,7 @@ impl Runtime {
         if self.gesture_settings().typing_ms > 0 {
             self.last_key = Some(timestamp);
         }
-        if escape && self.gesture.edge().is_some() {
+        if escape && matches!(self.gesture, Gesture::Tracking { .. } | Gesture::Choosing { .. } | Gesture::Held { .. }) {
             self.cancel(true);
         }
     }
@@ -133,28 +166,51 @@ impl Runtime {
             now.duration_since(shown) < Duration::from_millis(1200)).then_some(value)
     }
 
+    fn check_preview_request(
+        &self, starting: bool, epoch: u64, deadline: u64, now: u64, focused: bool,
+    ) -> Result<(), &'static str> {
+        if self.view.live { return Err("Switch to Preview first."); }
+        if epoch != self.view.preview_epoch || now >= deadline {
+            return Err("Preview request expired. Try again.");
+        }
+        if starting && !focused { return Err("Focus Gliscor first."); }
+        Ok(())
+    }
+
     pub fn request_calibration(
         &mut self, side: Option<Edge>, epoch: u64, deadline: u64, now: u64, focused: bool,
     ) -> Result<(), &'static str> {
-        if epoch != self.view.calibration_epoch || now >= deadline {
-            return Err("Calibration request expired. Try again.");
-        }
-        if side.is_some() && !focused { return Err("Focus Gliscor before calibrating."); }
+        self.check_preview_request(side.is_some(), epoch, deadline, now, focused)?;
         self.calibrate(side)
+    }
+
+    pub fn request_zones(
+        &mut self, options: Option<Zones>, epoch: u64, deadline: u64, now: u64, focused: bool,
+    ) -> Result<(), &'static str> {
+        self.check_preview_request(options.is_some(), epoch, deadline, now, focused)?;
+        if self.view.calibration.is_some() { return Err("Finish calibration first."); }
+        self.cancel(!matches!(self.gesture, Gesture::Idle));
+        self.view.preview_epoch += 1;
+        let settings = self.gesture_settings();
+        self.view.zones = options.map(|z| ZonePreview::new(settings, z));
+        Ok(())
     }
 
     pub fn lost_focus(&mut self) {
         // Invalidate requests that have not reached the runtime yet, even if
         // focus returns before the next UI poll.
-        self.view.calibration_epoch += 1;
-        if self.view.calibration.take().is_some() {
+        self.view.preview_epoch += 1;
+        if self.view.in_guide() {
+            self.view.calibration = None;
+            self.view.zones = None;
             self.cancel(!matches!(self.gesture, Gesture::Idle));
         }
     }
 
     fn calibrate(&mut self, side: Option<Edge>) -> Result<(), &'static str> {
         if self.view.live { return Err("Calibration is only available in Preview."); }
-        self.view.calibration_epoch += 1;
+        if self.view.zones.is_some() { return Err("Close the zone preview first."); }
+        self.view.preview_epoch += 1;
         let until_lift = !self.view.touches.is_empty() || !matches!(self.gesture, Gesture::Idle);
         self.cancel(until_lift);
         self.view.calibration = side.map(|side| calibration::Calibration::new(side, until_lift));
@@ -165,7 +221,7 @@ impl Runtime {
     // Only the Preview recognizer can use the uncommitted edges.
     pub fn preview_settings(&mut self, draft: Option<Settings>) -> Result<(), &'static str> {
         if self.view.live { return Err("Switch to Preview before testing a draft."); }
-        if self.view.calibration.is_some() { return Err("Finish calibration before editing."); }
+        if self.view.in_guide() { return Err("Close the guide before editing."); }
         if draft.is_some_and(|s| !s.valid()) { return Err("Gesture settings are out of range."); }
         let old = self.gesture_settings();
         let new = draft.unwrap_or(self.view.settings);
@@ -180,8 +236,9 @@ impl Runtime {
     pub fn configure(&mut self, settings: Settings, live: bool) {
         self.cancel(!matches!(self.gesture, Gesture::Idle));
         self.view.preview = None;
-        self.view.calibration_epoch += 1;
+        self.view.preview_epoch += 1;
         self.view.calibration = None;
+        self.view.zones = None;
         if live != self.view.live {
             self.view.volume = (!live).then_some(50);
             self.view.brightness = (!live).then_some(50);
@@ -204,7 +261,12 @@ impl Runtime {
         if epoch != self.signals.epoch() || Signals::paused(epoch) { return false; }
         if self.view.calibration.as_mut().is_some_and(|session| session.bind_source(source)) {
             // An already displayed proposal belongs to the previous pad.
-            self.view.calibration_epoch += 1;
+            self.view.preview_epoch += 1;
+            self.cancel(true);
+        }
+        if self.view.zones.is_some() && self.zone_source.replace(source).is_some_and(|old| old != source) {
+            // Two touchpads can report the same contact ID. Keep the user's
+            // layout but never carry a pending corner or swipe across devices.
             self.cancel(true);
         }
         self.receive_report(frame, epoch, timestamp, now)
@@ -219,6 +281,7 @@ impl Runtime {
         self.poll(now);
         if self.epoch != epoch || Signals::paused(self.epoch) { return false; }
         self.gesture = Gesture::Ignored(Cancel::MultipleContacts);
+        if let Some(zones) = &mut self.view.zones { zones.clear(); }
         if let Some(session) = &mut self.view.calibration {
             session.interrupt("Second finger detected. Use one finger.");
         } else if !self.view.live {
@@ -243,8 +306,9 @@ impl Runtime {
                 return false;
             }
         };
+        self.expire_zone_input(timestamp);
         self.view.status = "Touchpad connected";
-        self.last_report = (!frame.touches.is_empty()).then_some(now);
+        self.last_report = (!frame.touches.is_empty()).then_some((now, timestamp));
         // Both times come from MSG.time. Delivery deadlines use processing time.
         let settings = self.gesture_settings();
         let typing = self.last_key.is_some_and(|t| timestamp.wrapping_sub(t) < u32::from(settings.typing_ms));
@@ -261,11 +325,16 @@ impl Runtime {
         if matches!(self.gesture, Gesture::Idle) && !frame.touches.is_empty() && typing {
             self.gesture = Gesture::Ignored(Cancel::Typing);
         }
-        let change = self.gesture.advance(&frame, settings);
+        let change = if let Some(zones) = &mut self.view.zones {
+            self.gesture.preview_zones(&frame, settings, zones, timestamp)
+        } else {
+            self.gesture.advance(&frame, settings)
+        };
         if !self.view.live {
             match self.gesture {
                 Gesture::Ignored(reason) => self.view.feedback = Some(reason.message()),
-                Gesture::Tracking { .. } | Gesture::Idle => self.view.feedback = None,
+                Gesture::Choosing { .. } => self.view.feedback = Some("Swipe straight across or along the side"),
+                Gesture::Tracking { .. } | Gesture::Idle | Gesture::Held { .. } => self.view.feedback = None,
             }
         }
         self.view.touches = frame.touches;
@@ -279,7 +348,7 @@ impl Runtime {
                     self.view.touches.clear();
                 }
             }
-            Gesture::Tracking { .. } => {}
+            Gesture::Tracking { .. } | Gesture::Choosing { .. } | Gesture::Held { .. } => {}
         }
         let Some((action, delta)) = change else { return false };
         if !self.view.live {

@@ -12,6 +12,23 @@ export type Tuning = {
   reverse: boolean
 }
 export type EdgeSettings = Tuning & { action: Action }
+export type Zones = Record<'top' | 'bottom' | 'lower_left' | 'lower_right', Action> & { corners: boolean }
+export type Region = {
+  strip: Edge | 'top' | 'bottom'
+  segment: 'whole' | 'upper' | 'lower'
+  axis: 'horizontal' | 'vertical'
+  x: number; y: number; width: number; height: number
+  tuning: EdgeSettings
+}
+export type ZonePreview = {
+  options: Zones
+  regions: Region[]
+  active: number | null
+  corner: { side: Edge; end: 'top' | 'bottom'; kind: 'tap' | 'hold' } | null
+}
+export const emptyZones: Zones = {
+  top: 'off', bottom: 'off', lower_left: 'off', lower_right: 'off', corners: false,
+}
 export type Settings = Record<Edge, EdgeSettings> & {
   linked: boolean
   startup: boolean
@@ -24,7 +41,8 @@ export type Snapshot = {
   settings: Settings
   preview: Settings | null
   calibration: Calibration | null
-  calibration_epoch: number
+  zones: ZonePreview | null
+  preview_epoch: number
   feedback: string | null
   live: boolean
   status: string
@@ -46,7 +64,7 @@ export const defaults: Settings = {
   startup: false, remember_live: false, indicator: true, hold: false, typing_ms: 0,
 }
 export const initial: Snapshot = {
-  settings: defaults, preview: null, calibration: null, calibration_epoch: 0, feedback: null,
+  settings: defaults, preview: null, calibration: null, zones: null, preview_epoch: 0, feedback: null,
   live: false, status: 'Waiting for touch',
   volume: 50, brightness: 50, edge: null, touches: [], error: null,
   muted: false, hold_available: false, recovery: false, reading: false,

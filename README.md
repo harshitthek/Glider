@@ -33,6 +33,16 @@ Choose **Try in Preview** to check both directions. Try scrolling with two finge
 
 The guide keeps samples in memory. Trying the suggestion, canceling or switching windows clears them. Canceling keeps any edits you made before starting the guide.
 
+### Try extra zones in Preview
+
+In the Windows app, choose **Preview** and **Try zones**. Select the top or bottom strip on the map and assign **Volume** or **Brightness**. Swipe right to raise the preview level. Each horizontal strip covers 12% of the pad’s height.
+
+Select **Lower left** or **Lower right** to split a side. The lower half starts at the midpoint and uses that side’s width, speed and direction. Crossing the midpoint keeps the starting action. The selected strip lights up in orange.
+
+Striped corners show where two enabled strips overlap. Swipe along one of them. An even diagonal leaves both meters alone. **Show corner taps and holds** labels a tap on lift within 220 ms or a steady hold after 500 ms. A physical click cancels recognition.
+
+All extra zones start off. They change only the preview meters. Choose **Done**, press **Esc** or switch windows to clear the extra zones and keep your earlier edge edits.
+
 ## Touchpad and level feedback
 
 The touchpad reader runs in the background while the app is open. It processes contact positions in memory. A swipe starting in the middle stays a pointer gesture. A click, a rejected touch, or an additional finger cancels the gesture until all fingers lift. If the session locks, the computer sleeps, a device changes or touch reports stop for 250 ms, lift all fingers before trying again. A device call Windows has already accepted may still finish.
