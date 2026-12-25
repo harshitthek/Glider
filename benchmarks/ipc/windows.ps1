@@ -28,7 +28,7 @@ if ($PrepareOnly) { return }
 
 # A separate target prevents Cargo from overwriting the portable app.
 $timer = [Diagnostics.Stopwatch]::StartNew()
-& cargo build --release --locked --manifest-path "$project/Cargo.toml" --features tauri/custom-protocol --target-dir "$run/target"
+& cargo build --release --locked --manifest-path "$project/Cargo.toml" --features 'tauri/custom-protocol,windows/Win32_System_Threading' --target-dir "$run/target"
 if ($LASTEXITCODE) { throw 'Benchmark build failed' }
 $timer.Stop()
 $exe = Get-Item -LiteralPath "$run/target/release/gliscor.exe"
@@ -61,10 +61,6 @@ try {
         if ($null -eq $line) { break }
         if (-not $line.StartsWith('GLISCOR_BENCH ')) { continue }
         $row = $line.Substring('GLISCOR_BENCH '.Length) | ConvertFrom-Json -AsHashtable
-        if ($row.event -in 'start','stop') {
-            $process.Refresh()
-            $row.host_cpu_ms = $process.TotalProcessorTime.TotalMilliseconds
-        }
         $row | ConvertTo-Json -Depth 10 -Compress | Add-Content -LiteralPath $report -Encoding utf8NoBOM
         if ($row.event -eq 'error') { throw $row.error }
     }

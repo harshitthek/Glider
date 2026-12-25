@@ -75,8 +75,14 @@ codec. Its size and build time cannot establish the cost of shipping one codec.
 | `mean_encode_ms` | Rust clone, comparison where applicable and serialization, already inside invocation time. |
 | `mean_extra_decode_ms` | JavaScript unpacking and selection of the current frame after invocation. |
 | `mean_render_ms` | Synchronous React update of the touch surface and both channels. Screen paint is excluded. |
-| `host_core_pct` | Rust host process CPU time divided by elapsed block time, as a percentage of one core. WebView2 child processes are excluded. |
+| `host_core_pct` | Rust host CPU time divided by wall time between the same two native measurements, as a percentage of one core. WebView2 child processes are excluded. |
 | `bytes_per_poll`, `skipped` | Mean response body size before transport framing and number of skipped renders. A skipped poll still sends four bytes. |
+
+At the start and end of each block, Rust reads a monotonic clock and the
+[process kernel and user times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
+before writing the event. PowerShell only collects the log. The WebView's
+`elapsed` field measures its own replay duration. Older logs without paired
+native timestamps need a new run to report CPU usage.
 
 [Perfetto](https://perfetto.dev/docs/analysis/perfetto-sql-getting-started) uses SQL to
 analyze performance traces. Here Python validates the sequence and loads the

@@ -22,6 +22,11 @@ def number(x):
     return x
 
 
+def delta(start, stop, key):
+    require(key in start and key in stop, f"Missing {key}. Repeat the run with the current benchmark.")
+    return number(number(stop[key]) - number(start[key]))
+
+
 def samples(events):
     events = iter(events)
     require(next(events, {}).get("event") == "build", "Missing build metadata")
@@ -43,10 +48,11 @@ def samples(events):
                 stop = read("stop")
                 if run < 0:
                     continue
-                cpu = number(number(stop["host_cpu_ms"]) - number(start["host_cpu_ms"]))
-                elapsed = number(stop["elapsed"])
+                cpu = delta(start, stop, "host_cpu_ms")
+                elapsed = delta(start, stop, "host_wall_ms")
                 rows = read("samples")["rows"]
-                require(elapsed > 0 and len(rows) == 48, "Incomplete sample block")
+                require(elapsed > 0 and number(stop["elapsed"]) > 0 and len(rows) == 48,
+                        "Incomplete sample block")
                 for i, row in enumerate(rows):
                     require(row["index"] == i % size, "Wrong snapshot order")
                     require(type(row["skipped"]) is bool, "Missing skip marker")

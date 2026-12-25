@@ -11,8 +11,8 @@ def run_log():
             for letter in order:
                 codec = dict(j="json", u="unchanged", m="msgpack", p="protobuf")[letter]
                 block = dict(name=name, codec=codec, round=run)
-                yield dict(block, event="start", host_cpu_ms=100)
-                yield dict(block, event="stop", host_cpu_ms=150, elapsed=2000)
+                yield dict(block, event="start", host_cpu_ms=100, host_wall_ms=500)
+                yield dict(block, event="stop", host_cpu_ms=150, host_wall_ms=2500, elapsed=1990)
                 if run >= 0:
                     rows = []
                     for i in range(48):
@@ -43,6 +43,26 @@ class ReportTest(unittest.TestCase):
         events[-1]["rows"].pop()
         with self.assertRaisesRegex(ValueError, "Incomplete sample"):
             summarize(events)
+
+    def test_cpu_uses_paired_native_timestamps_even_if_webview_duration_differs(self):
+        events = list(run_log())
+        for event in events:
+            if event["event"] == "stop":
+                event["elapsed"] = 1200
+        headers, *rows = summarize(events)
+        self.assertEqual({row[headers.index("host_core_pct")] for row in rows}, {2.5})
+
+    def test_missing_or_invalid_native_boundaries_fail(self):
+        for key, value in (("host_wall_ms", None), ("host_wall_ms", 500),
+                           ("host_wall_ms", 499), ("host_cpu_ms", 99), ("host_cpu_ms", float("inf"))):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                events = list(run_log())
+                stop = next(e for e in events if e["event"] == "stop" and e["round"] == 0)
+                if value is None:
+                    del stop[key]
+                else:
+                    stop[key] = value
+                summarize(events)
 
     def test_invalid_timing_order_or_first_skip_fails(self):
         for change in (dict(ready=float("nan")), dict(encode=-1), dict(index=1),
