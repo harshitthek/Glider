@@ -61,6 +61,7 @@ export function ZoneEditor({ view, zones, locked, change }: {
 }) {
   const { options, regions, corner } = zones
   const done = useRef<HTMLButtonElement>(null)
+  const closeAfterEdit = useRef(false)
   const edited = useRef<HTMLInputElement | HTMLSelectElement | null>(null)
   function edit(field: HTMLInputElement | HTMLSelectElement, next: Zones) {
     edited.current = document.activeElement === field ? field : null
@@ -70,12 +71,22 @@ export function ZoneEditor({ view, zones, locked, change }: {
     if (locked) return
     const field = edited.current
     edited.current = null
+    if (closeAfterEdit.current) {
+      // Done now uses the updated Preview epoch. Unmounting discards the request.
+      closeAfterEdit.current = false
+      done.current?.click()
+      return
+    }
     if (document.hasFocus() && document.activeElement === document.body) field?.focus()
   }, [locked])
 
   useEffect(() => {
     function close(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !event.defaultPrevented) done.current?.click()
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
+      if (event.target instanceof HTMLSelectElement && CSS.supports('selector(:open)') &&
+          event.target.matches(':open')) return
+      if (done.current?.disabled) closeAfterEdit.current = true
+      else done.current?.click()
     }
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)

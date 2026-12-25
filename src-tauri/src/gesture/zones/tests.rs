@@ -18,8 +18,14 @@ fn send(g: &mut Gesture, map: &mut ZonePreview, frame: Frame, ms: u32) -> Option
 
 #[test]
 fn each_corner_waits_for_a_dominant_axis_and_keeps_the_original_anchor() {
-    for (x, dx, side) in [(0.04, 0.16, Strip::Left), (0.96, -0.16, Strip::Right)] {
-        for (y, dy, end) in [(0.04, 0.16, Strip::Top), (0.96, -0.16, Strip::Bottom)] {
+    for (x, dx, side, upper, lower) in [
+        (0.04, 0.16, Strip::Left, Action::Volume, Action::Brightness),
+        (0.96, -0.16, Strip::Right, Action::Brightness, Action::Volume),
+    ] {
+        for (y, dy, end, horizontal_action, vertical_action) in [
+            (0.04, 0.16, Strip::Top, Action::Brightness, upper),
+            (0.96, -0.16, Strip::Bottom, Action::Volume, lower),
+        ] {
             for horizontal in [false, true] {
                 let mut map = trial();
                 let mut g = Gesture::Idle;
@@ -28,11 +34,13 @@ fn each_corner_waits_for_a_dominant_axis_and_keeps_the_original_anchor() {
                 assert!(matches!(g, Gesture::Choosing { .. }));
                 assert!(map.active.is_none());
                 let next = if horizontal { point(x + dx, y) } else { point(x, y + dy) };
-                let (_, delta) = send(&mut g, &mut map, next, 60).unwrap();
+                let change = send(&mut g, &mut map, next, 60);
                 let active = map.regions[map.active.unwrap()];
                 assert_eq!(active.strip, if horizontal { end } else { side });
                 let travel = if horizontal { dx } else { -dy };
-                assert_eq!(delta, if travel > 0.0 { 10 } else { -10 });
+                let action = if horizontal { horizontal_action } else { vertical_action };
+                let delta = if travel > 0.0 { 10 } else { -10 };
+                assert_eq!(change, Some((action, delta)));
                 assert_eq!(send(&mut g, &mut map, Frame::default(), 80), None);
                 assert!(map.corner.is_none() && map.active.is_none());
             }

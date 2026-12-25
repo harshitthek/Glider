@@ -199,17 +199,26 @@ class DesktopUI(unittest.TestCase):
         expect(self.button("Live")).to_be_enabled()
         self.assertEqual(self.page.evaluate("[state.preview, writes]"), [None, []])
 
+    def delay_zone_edits(self):
+        self.page.evaluate("""() => {
+          const bridge = window.__TAURI_INTERNALS__;
+          const invoke = bridge.invoke;
+          window.closeEpochs = [];
+          bridge.invoke = (cmd, args) => {
+            if (cmd !== 'preview_zones') return invoke(cmd, args);
+            if (args.options === null) {
+              closeEpochs.push(args.epoch);
+              return invoke(cmd, args);
+            }
+            return new Promise(resolve => { window.releaseEdit = () => resolve(invoke(cmd, args)); });
+          };
+        }""")
+
     def test_zone_controls_keep_keyboard_focus_after_a_delayed_edit(self):
         self.in_preview()
         self.button("Try zones").click()
         expect(self.button("Done")).to_be_enabled()
-        self.page.evaluate("""() => {
-          const bridge = window.__TAURI_INTERNALS__;
-          const invoke = bridge.invoke;
-          bridge.invoke = (cmd, args) => cmd === 'preview_zones'
-            ? new Promise(resolve => { window.releaseEdit = () => resolve(invoke(cmd, args)); })
-            : invoke(cmd, args);
-        }""")
+        self.delay_zone_edits()
         top = self.page.get_by_role("combobox", name="Top", exact=True)
         corners = self.page.get_by_role("switch", name="Show corner taps and holds")
         for field, key in [(top, "ArrowDown"), (corners, "Space")]:
@@ -218,6 +227,38 @@ class DesktopUI(unittest.TestCase):
             self.page.evaluate("window.releaseEdit()")
             expect(field).to_be_enabled()
             expect(field).to_be_focused()
+
+    def test_escape_during_zone_edit_closes_once_with_the_updated_epoch(self):
+        self.in_preview()
+        self.boundary("Right").press("End")
+        self.button("Try zones").click()
+        expect(self.button("Done")).to_be_enabled()
+        self.delay_zone_edits()
+        epoch = self.page.evaluate("state.preview_epoch")
+        self.page.get_by_role("combobox", name="Top", exact=True).select_option("volume")
+        expect(self.button("Done")).to_be_disabled()
+        self.page.keyboard.press("Escape")
+        self.page.keyboard.press("Escape")
+        self.assertEqual(self.page.evaluate("closeEpochs"), [])
+        self.page.evaluate("window.releaseEdit()")
+        expect(self.button("Try zones")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("[closeEpochs, state.zones, state.preview.right.width, writes]"),
+                         [[epoch + 1], None, 22, []])
+
+    def test_forwarded_escape_from_open_zone_picker_leaves_guide_open(self):
+        self.in_preview()
+        self.button("Try zones").click()
+        expect(self.button("Done")).to_be_enabled()
+        top = self.page.get_by_role("combobox", name="Top", exact=True)
+        # Simulate a picker that forwards Escape to the webview before dismissing.
+        top.evaluate("""field => {
+          field.matches = selector => selector === ':open';
+          field.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+          delete field.matches;
+        }""")
+        self.assertIsNotNone(self.page.evaluate("state.zones"))
+        top.press("Escape")
+        expect(self.button("Try zones")).to_be_enabled()
 
     def test_late_zone_update_cannot_reopen_the_guide_after_focus_loss(self):
         self.in_preview()
